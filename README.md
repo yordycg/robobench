@@ -67,6 +67,15 @@ Plataforma (Svelte + Three.js)
 
 `models.json` trae por pieza: grupo (`foot`/`toe`/`fixed`), color, masa, bbox, CoM, vector de despiece y archivo STL. Por modelo: ejes de tobillo/puntera, masa del módulo, masa total CAD, CoM, τ estimado y enlaces (biela/elástico).
 
+## Modelo de ejemplo vs. proyecto propio
+
+- **P1, P2 y P3** son las tres propuestas de esqueleto para comparar; no son el proyecto final.
+- **Propio** abre una escena vacía para trabajar con tu ensamble. No carga ningún esqueleto de ejemplo.
+- **Importar STL**: un STL completo entra como **una pieza rígida**. Si tu módulo tiene varias piezas, impórtalas por separado y ubícalas con el inspector.
+- Cada pieza agregada se puede asignar a **Fijo**, **Pie** o **Puntera**. Las piezas asignadas a Pie/Puntera giran con los sliders de tobillo/puntera alrededor de los ejes del módulo; las fijas no.
+- La v1 **no tiene editor de joints** para ejes personalizados. Para articular un módulo propio, usa P1/P2/P3 como base o asigna tus piezas a los grupos existentes. El editor de joints es la siguiente fase.
+- **Corte P3**: solo aplica al esqueleto P3. Oculta el barril del tobillo y la horquilla fija para dejar ver los dos rodamientos 688ZZ y el eje. En P1/P2 el botón está deshabilitado porque no hay barril ni rodamientos.
+
 ## Modos
 
 | Modo | Qué hace |

@@ -7,6 +7,7 @@
   import type {
     CustomPart,
     Mode,
+    ModelDef,
     ModelsPayload,
     PartGroup,
     Pose,
@@ -24,9 +25,29 @@
     serializeProject,
   } from './lib/project';
 
+  const EMPTY_MODEL: ModelDef = {
+    id: 'custom',
+    title: 'Mi ensamble',
+    sub: 'Escena vacía. Importa tu STL o agrega componentes de la biblioteca.',
+    points: [],
+    servos: 0,
+    ankle: [75, 70],
+    toe: [100, 20],
+    center: [75, 0, 55],
+    mass_g: 0,
+    mass_total_g: 0,
+    com_mm: [0, 0, 0],
+    tau_own_nm: 0,
+    bbox: { x: [0, 0], y: [0, 0], z: [0, 0] },
+    links: [],
+    parts: [],
+  };
+
   let payload = $state<ModelsPayload | null>(null);
   let modelId = $state('P1');
-  let model = $derived(payload ? payload.models[modelId] : null);
+  let model = $derived(
+    modelId === 'custom' ? EMPTY_MODEL : payload ? payload.models[modelId] : null,
+  );
   let pose = $state<Pose>({ ankle: 0, toe: 0 });
   let explode = $state(0);
   let cut = $state(false);
@@ -78,6 +99,13 @@
   let customMass = $derived(customParts.reduce((sum, p) => sum + p.mass_g, 0));
   let totalMass = $derived((model?.mass_g ?? 0) + customMass);
   let servoLabel = $derived(`${model?.servos ?? 0} ${(model?.servos ?? 0) === 1 ? 'servo' : 'servos'}`);
+  let hasCutaway = $derived(
+    (model?.parts ?? []).some((p) => p.name === 'pvc_top_t' || p.name === 'leg_clevis'),
+  );
+  let hasJoints = $derived(
+    (model?.parts.length ?? 0) > 0 ||
+      customParts.some((p) => p.group === 'foot' || p.group === 'toe'),
+  );
   let filteredParts = $derived(
     (model?.parts ?? []).filter((p) =>
       filter.trim() ? p.label.toLowerCase().includes(filter.trim().toLowerCase()) : true,
@@ -110,9 +138,9 @@
     cut = false;
     selected = null;
     visibility = {};
-    const next = payload?.models[id];
+    const next = id === 'custom' ? EMPTY_MODEL : payload?.models[id];
     if (next) for (const part of next.parts) visibility[part.name] = true;
-    if (announce) showStatus(`Esqueleto ${id} cargado`);
+    if (announce) showStatus(id === 'custom' ? 'Escena propia' : `Esqueleto ${id} cargado`);
   }
 
   function setPose(key: keyof Pose, value: number) {
@@ -165,6 +193,7 @@
       primitive: type,
       color: cfg.color,
       mass_g: cfg.mass,
+      group: 'fixed',
       transform: {
         position: [75, 45 + n * 18, 55],
         rotation: [0, 0, 0],
@@ -190,6 +219,7 @@
       stlBase64: arrayBufferToBase64(buffer),
       color: [244, 114, 182],
       mass_g: 0,
+      group: 'fixed',
       transform: {
         position: [75, 0, 55],
         rotation: [0, 0, 0],
@@ -214,6 +244,15 @@
 
   function setCustomVisible(id: string, visible: boolean) {
     customParts = customParts.map((p) => (p.id === id ? { ...p, visible } : p));
+  }
+
+  function setCustomGroup(id: string, group: PartGroup) {
+    customParts = customParts.map((p) => (p.id === id ? { ...p, group } : p));
+    showStatus(`Grupo: ${groupLabels[group]}`);
+  }
+
+  function setCustomGroupValue(id: string, value: string) {
+    setCustomGroup(id, value === 'foot' || value === 'toe' ? value : 'fixed');
   }
 
   function setVec(id: string, key: 'position' | 'rotation' | 'scale', index: number, value: number) {
@@ -268,7 +307,9 @@
     if (!file) return;
     try {
       const project = parseProject(await file.text());
-      if (!payload?.models[project.model]) throw new Error(`Modelo ${project.model} no disponible`);
+      if (project.model !== 'custom' && !payload?.models[project.model]) {
+        throw new Error(`Modelo ${project.model} no disponible`);
+      }
       modelId = project.model;
       pose = { ...project.pose };
       explode = project.explode;
@@ -354,7 +395,11 @@
     if (event.key === '1') return resetForModel('P1');
     if (event.key === '2') return resetForModel('P2');
     if (event.key === '3') return resetForModel('P3');
-    if (event.key.toLowerCase() === 'c') return void (cut = !cut);
+    if (event.key.toLowerCase() === 'c') {
+      if (!hasCutaway) return showStatus('El corte solo aplica al esqueleto P3');
+      cut = !cut;
+      return;
+    }
     if (event.key.toLowerCase() === 'a') return toggleAnim();
     if (event.key.toLowerCase() === 'f') return fit();
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
@@ -412,10 +457,11 @@
       {/each}
     </nav>
     <div class="model-switch">
-      <span>Esqueleto</span>
+      <span>Modelo</span>
       {#each ['P1', 'P2', 'P3'] as id}
         <button class:active={modelId === id} onclick={() => resetForModel(id)}>{id}</button>
       {/each}
+      <button class:active={modelId === 'custom'} onclick={() => resetForModel('custom')}>Propio</button>
     </div>
   </div>
 
@@ -533,10 +579,15 @@
         </div>
 
         <div class="stage-tools">
-          <button class:active={cut} onclick={() => (cut = !cut)} title="Corte del tobillo (C)">
-            <Icon name="cut" size={13} /> Corte
+          <button
+            class:active={cut}
+            disabled={!hasCutaway}
+            onclick={() => (cut = !cut)}
+            title={hasCutaway ? 'Oculta el barril del tobillo y la horquilla fija para ver los rodamientos (C)' : 'Solo P3 tiene barril y rodamientos'}
+          >
+            <Icon name="cut" size={13} /> Corte P3
           </button>
-          <button class:active={animating} onclick={toggleAnim} title="Animar pose (A)">
+          <button class:active={animating} disabled={!hasJoints} onclick={toggleAnim} title="Animar pose (A)">
             <Icon name={animating ? 'pause' : 'play'} size={13} /> {animating ? 'Detener' : 'Animar'}
           </button>
           <button
@@ -564,19 +615,19 @@
 
         <div class="stage-meta">
           <span>mm</span><span>Z arriba</span>
-          <span>{model ? `${(model.bbox.x[1] - model.bbox.x[0]).toFixed(0)} × ${(model.bbox.y[1] - model.bbox.y[0]).toFixed(0)} × ${(model.bbox.z[1] - model.bbox.z[0]).toFixed(0)} mm` : ''}</span>
+          <span>{modelId === 'custom' ? 'geometría propia' : model ? `${(model.bbox.x[1] - model.bbox.x[0]).toFixed(0)} × ${(model.bbox.y[1] - model.bbox.y[0]).toFixed(0)} × ${(model.bbox.z[1] - model.bbox.z[0]).toFixed(0)} mm` : ''}</span>
         </div>
       </div>
 
       <div class="sliders">
-        <label>
+        <label title={hasJoints ? '' : 'Asigna una pieza a Pie o Puntera para articularla'}>
           <span>Tobillo</span>
-          <input type="range" min="-20" max="30" step="1" value={pose.ankle} oninput={(e) => setPose('ankle', +e.currentTarget.value)} />
+          <input type="range" min="-20" max="30" step="1" value={pose.ankle} disabled={!hasJoints} oninput={(e) => setPose('ankle', +e.currentTarget.value)} />
           <b>{pose.ankle}°</b>
         </label>
-        <label>
+        <label title={hasJoints ? '' : 'Asigna una pieza a Pie o Puntera para articularla'}>
           <span>Puntera</span>
-          <input type="range" min="0" max="45" step="1" value={pose.toe} oninput={(e) => setPose('toe', +e.currentTarget.value)} />
+          <input type="range" min="0" max="45" step="1" value={pose.toe} disabled={!hasJoints} oninput={(e) => setPose('toe', +e.currentTarget.value)} />
           <b>{pose.toe}°</b>
         </label>
         <label>
@@ -611,11 +662,21 @@
           <div class="section">
             <div class="panel-head"><span class="panel-title">Inspector</span><span class="kind">agregada</span></div>
             <input class="name-input" value={selectedCustom.name} oninput={(e) => setCustomName(selectedCustom.id, e.currentTarget.value)} aria-label="Nombre de la pieza" />
-            <p class="muted">{selectedCustom.kind === 'imported' ? 'STL importado' : selectedCustom.primitive}</p>
+            <p class="muted">
+              {selectedCustom.kind === 'imported' ? 'STL importado' : selectedCustom.primitive} /
+              {groupLabel(selectedCustom.group ?? 'fixed')}
+            </p>
 
             <div class="field-row">
               <label>Masa <input type="number" value={selectedCustom.mass_g} oninput={(e) => setCustomMass(selectedCustom.id, +e.currentTarget.value)} /> g</label>
               <label>Color <input type="color" value={rgbToHex(selectedCustom.color)} oninput={(e) => setCustomColor(selectedCustom.id, e.currentTarget.value)} /></label>
+              <label>Grupo
+                <select value={selectedCustom.group ?? 'fixed'} onchange={(e) => setCustomGroupValue(selectedCustom.id, e.currentTarget.value)}>
+                  <option value="fixed">Fijo</option>
+                  <option value="foot">Pie</option>
+                  <option value="toe">Puntera</option>
+                </select>
+              </label>
             </div>
 
             <div class="subhead">Posición <em>mm</em></div>
@@ -695,8 +756,8 @@
           <div class="panel-head"><span class="panel-title">Eléctrica</span><span class="kind">D11 / D10</span></div>
           <table>
             <tbody>
-              <tr><th>Tobillo</th><td class="num">D11</td><td>MG996R</td></tr>
-              <tr><th>Puntera</th><td class="num">{model?.servos && model.servos > 1 ? 'D10' : '—'}</td><td>{model?.servos && model.servos > 1 ? 'MG90S' : 'pasiva'}</td></tr>
+              <tr><th>Tobillo</th><td class="num">{(model?.servos ?? 0) > 0 ? 'D11' : '—'}</td><td>{(model?.servos ?? 0) > 0 ? 'MG996R' : '—'}</td></tr>
+              <tr><th>Puntera</th><td class="num">{model?.servos === 2 ? 'D10' : '—'}</td><td>{model?.servos === 2 ? 'MG90S' : model?.servos === 1 ? 'pasiva' : '—'}</td></tr>
               <tr><th>Servos +</th><td class="num">5–6 V</td><td>fuente externa</td></tr>
               <tr><th>GND</th><td class="num">común</td><td>fuente + UNO + servos</td></tr>
             </tbody>
@@ -716,7 +777,7 @@
             <text x="256" y="68" text-anchor="middle">MG996R</text>
             <rect x="210" y="110" width="92" height="54" rx="2" />
             <text x="256" y="132" text-anchor="middle">Servo puntera</text>
-            <text x="256" y="148" text-anchor="middle">{model?.servos && model.servos > 1 ? 'MG90S' : 'pasiva'}</text>
+            <text x="256" y="148" text-anchor="middle">{model?.servos === 2 ? 'MG90S' : model?.servos === 1 ? 'pasiva' : '—'}</text>
             <path class="sig" d="M 98 82 H 170 V 45 H 210" />
             <path class="sig2" d="M 98 116 H 180 V 125 H 210" />
             <path class="gnd" d="M 98 150 H 190 V 185 H 310" />
@@ -746,11 +807,17 @@
           <div class="panel-head"><span class="panel-title">Presentar</span><span class="kind">{modelId}</span></div>
           <div class="stack">
             <button class="primary" onclick={screenshot}><Icon name="save" size={13} /> Captura PNG</button>
-            <button class="ghost" class:active={cut} onclick={() => (cut = !cut)}><Icon name="cut" size={13} /> Corte del tobillo</button>
+            <button class="ghost" class:active={cut} disabled={!hasCutaway} onclick={() => (cut = !cut)}><Icon name="cut" size={13} /> Corte del tobillo (P3)</button>
             <button class="ghost" onclick={() => (explode = explode > 0.5 ? 0 : 1)}><Icon name="cube" size={13} /> Despiece</button>
             <button class="ghost" onclick={() => { pose = { ankle: 0, toe: 0 }; explode = 0; cut = false; }}><Icon name="reset" size={13} /> Reset de pose</button>
           </div>
-          <p class="note">Para P3, activa el corte y gira el modelo para mostrar los dos rodamientos 688ZZ dentro del tubo.</p>
+          <p class="note">
+            {#if hasCutaway}
+              Activa el corte y gira el modelo para mostrar los dos rodamientos 688ZZ dentro del tubo.
+            {:else}
+              El corte solo aplica al esqueleto P3, que tiene barril y rodamientos.
+            {/if}
+          </p>
           <div class="data">
             <span>Modelo</span><b>{modelId}</b>
             <span>Piezas</span><b>{model?.parts.length ?? 0}</b>
@@ -1161,6 +1228,7 @@
     color: var(--muted);
   }
   .sliders input { width: 100%; accent-color: var(--accent); }
+  .sliders input:disabled { opacity: .45; }
   .sliders b { font: 10.5px var(--mono); color: var(--ink); text-align: right; }
 
   .section { padding: 10px 12px; border-bottom: 1px solid var(--rule); }
@@ -1194,7 +1262,14 @@
     margin-top: 8px;
   }
   .field-row { display: flex; gap: 10px; align-items: end; margin-top: 8px; }
-  .field-row label { display: grid; gap: 3px; font-size: 10.5px; color: var(--muted); }
+  .field-row label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
   .field-row input[type="number"] {
     width: 66px;
     height: 24px;
@@ -1210,6 +1285,14 @@
     border-radius: 2px;
     background: none;
     padding: 1px;
+  }
+  .field-row select {
+    height: 24px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: #fff;
+    padding: 0 4px;
+    font-size: 11px;
   }
   .subhead {
     display: flex;

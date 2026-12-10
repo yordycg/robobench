@@ -286,19 +286,31 @@
     return group;
   }
 
+  function parentFor(group: string | undefined): THREE.Object3D {
+    if (group === 'foot') return ankleGroup;
+    if (group === 'toe') return toeGroup;
+    return root;
+  }
+
   function rebuildCustom(parts: CustomPart[]) {
     if (!root) return;
     const ids = new Set(parts.map((p) => p.id));
     for (const [id, obj] of customMeshes) {
       if (!ids.has(id)) {
-        root.remove(obj);
+        obj.parent?.remove(obj);
         disposeObject(obj);
         customMeshes.delete(id);
       }
     }
+    let added = false;
     for (const part of parts) {
-      if (customMeshes.has(part.id)) continue;
-      let obj: THREE.Object3D;
+      const target = parentFor(part.group);
+      let obj = customMeshes.get(part.id);
+      if (obj && obj.parent !== target) {
+        obj.parent?.remove(obj);
+        target.add(obj);
+      }
+      if (obj) continue;
       if (part.kind === 'imported' && part.stlBase64) {
         const geometry = loader.parse(base64ToArrayBuffer(part.stlBase64));
         geometry.computeVertexNormals();
@@ -309,8 +321,13 @@
         obj = makePrimitive(part);
       }
       obj.userData.customId = part.id;
-      root.add(obj);
+      obj.userData.group = part.group ?? 'fixed';
+      target.add(obj);
       customMeshes.set(part.id, obj);
+      added = true;
+    }
+    if (added && model.parts.length === 0) {
+      setTimeout(() => fitView(), 0);
     }
   }
 
@@ -332,7 +349,13 @@
       const obj = customMeshes.get(part.id);
       if (!obj) continue;
       obj.visible = part.visible;
-      obj.position.set(...part.transform.position);
+      const pivot =
+        part.group === 'foot' ? model.ankle : part.group === 'toe' ? model.toe : [0, 0];
+      obj.position.set(
+        part.transform.position[0] - pivot[0],
+        part.transform.position[1],
+        part.transform.position[2] - pivot[1],
+      );
       obj.rotation.set(
         THREE.MathUtils.degToRad(part.transform.rotation[0]),
         THREE.MathUtils.degToRad(part.transform.rotation[1]),
@@ -393,6 +416,7 @@
 
   function frame(direction?: THREE.Vector3) {
     if (!root) return;
+    root.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(root);
     if (box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3());

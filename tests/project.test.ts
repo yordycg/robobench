@@ -16,6 +16,7 @@ const part: CustomPart = {
   stlBase64: 'AAECAwQ=',
   color: [244, 114, 182],
   mass_g: 12.5,
+  group: 'toe',
   transform: {
     position: [75, 0, 55],
     rotation: [0, 15, 0],
@@ -63,6 +64,14 @@ describe('proyecto .hl1proj', () => {
     expect(() =>
       parseProject(JSON.stringify({ ...createProject('P1'), parts: [bad] })),
     ).toThrow(/STL/);
+  });
+
+  it('asigna el grupo fijo cuando falta', () => {
+    const withoutGroup = { ...part, group: undefined };
+    const parsed = parseProject(
+      JSON.stringify({ ...createProject('P1'), parts: [withoutGroup] }),
+    );
+    expect(parsed.parts[0].group).toBe('fixed');
   });
 
   it('convierte base64 de ida y vuelta', () => {

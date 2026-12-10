@@ -54,6 +54,8 @@ function sanitizePart(raw: unknown): CustomPart {
     stlBase64: typeof p.stlBase64 === 'string' ? p.stlBase64 : undefined,
     color: p.color,
     mass_g: typeof p.mass_g === 'number' && Number.isFinite(p.mass_g) ? p.mass_g : 0,
+    group:
+      p.group === 'foot' || p.group === 'toe' || p.group === 'fixed' ? p.group : 'fixed',
     transform: p.transform,
     visible: p.visible !== false,
   };

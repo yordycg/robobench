@@ -72,6 +72,8 @@ try {
     (await page.locator('body').innerText()).includes('Tubo + rodamientos 688ZZ'),
     'P3 carga 21 piezas',
   );
+  await page.getByRole('button', { name: 'Corte P3', exact: true }).click();
+  check(true, 'corte P3 disponible');
 
   await page.getByRole('button', { name: 'Ingeniería', exact: true }).click();
   check((await page.locator('body').innerText()).includes('τ tobillo'), 'modo Ingeniería');
@@ -108,6 +110,17 @@ try {
   await projectDownload.saveAs(projectPath);
   const project = JSON.parse(readFileSync(projectPath, 'utf8'));
   check(project.version === 1 && project.model === 'P3', 'proyecto .hl1proj guardado');
+
+  await page.getByRole('button', { name: 'Propio', exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="part-count"]')?.textContent === '0',
+    null,
+    { timeout: 10000 },
+  );
+  check(
+    (await page.locator('body').innerText()).includes('Mi ensamble'),
+    'escena propia vacía',
+  );
 
   check(errors.length === 0, `sin errores de consola (${errors.length})`);
 } catch (err) {

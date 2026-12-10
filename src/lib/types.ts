@@ -77,6 +77,7 @@ export interface CustomPart {
   stlBase64?: string;
   color: Vec3;
   mass_g: number;
+  group?: PartGroup;
   transform: Transform;
   visible: boolean;
 }
