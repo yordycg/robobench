@@ -1,0 +1,112 @@
+# HL1 Platform — ensamble 3D del humanoide
+
+> **Qué es:** una aplicación web offline para ensamblar, medir y documentar los módulos del humanoide de 1 m. La v1 trae los tres esqueletos del Módulo F (P1, P2 y P3) y está pensada para que cada compañero cargue sus propios STL, agregue componentes y guarde su proyecto.
+>
+> **Qué no es:** un CAD paramétrico ni el gemelo digital completo. La geometría final vive en `build123d`/FreeCAD; la plataforma es la interfaz de ensamble y de ingeniería.
+
+## Stack
+
+- **Vite + TypeScript + Svelte 5 + Three.js**.
+- Sin backend: los proyectos se guardan como archivo `.hl1proj`.
+- Sin CDNs: Three.js y las mallas se sirven desde el propio build.
+- Fuente de verdad del CAD: [`../learning/exercises/w3-c1/foot/skeleton_cad.py`](../learning/exercises/w3-c1/foot/skeleton_cad.py).
+
+## Comandos
+
+```bash
+cd platform
+npm install
+npm run dev          # desarrollo en http://localhost:5173
+npm run build        # build estático en dist/
+npm run preview      # sirve dist/ en http://localhost:4173
+npm test             # tests de proyecto y modelos
+npm run check        # svelte-check (TypeScript)
+npm run test:e2e     # smoke test con Chromium (requiere preview corriendo)
+```
+
+Para regenerar las mallas desde el CAD:
+
+```bash
+uv run python platform/scripts/export_models.py
+```
+
+Requiere `build123d` (el `uv` del repo) y escribe en `platform/public/models/`.
+
+## Flujo de datos
+
+```text
+skeleton_cad.py (build123d)
+        │
+        ▼
+export_models.py  ──►  public/models/P1|P2|P3/*.stl
+        │              public/models/models.json
+        ▼
+Plataforma (Svelte + Three.js)
+        │
+        ├─ proyecto.hl1proj  (JSON + STL importados en base64)
+        ├─ STL por pieza/ensamble
+        └─ captura PNG
+```
+
+`models.json` trae por pieza: grupo (`foot`/`toe`/`fixed`), color, masa, bbox, CoM, vector de despiece y archivo STL. Por modelo: ejes de tobillo/puntera, masa del módulo, masa total CAD, CoM, τ estimado y enlaces (biela/elástico).
+
+## Modos
+
+| Modo | Qué hace |
+|---|---|
+| **Ensamblar** | Árbol de piezas, visibilidad, selección en 3D, importar STL, agregar servos/Arduino/PVC, mover/rotar/escalar, sliders de tobillo/puntera y despiece. |
+| **Ingeniería** | Masa por pieza, masa del módulo, CoM, τ del tobillo con FS 2.5 y margen del servo. |
+| **Eléctrica** | Pinout del módulo (D11 tobillo, D10 puntera en P3), fuente externa, fusible, paro y masa común. |
+| **Imprimir** | Perfil de la Anet ET4 y exportación STL del ensamble o de la selección. |
+| **Presentar** | Corte del tobillo (para ver los 688ZZ de P3), despiece y captura PNG. |
+
+## Proyecto `.hl1proj`
+
+Es un JSON versionado con:
+
+- modelo (`P1`/`P2`/`P3`), pose, despiece, corte y visibilidad;
+- piezas agregadas: primitivas (servo, Arduino, PVC) o STL importados con su transformación;
+- nombre, autor y notas.
+
+Cargar un proyecto restaura la escena. Los STL importados viajan dentro del JSON en base64, así que el archivo es autocontenido (pesa lo que pese el STL).
+
+## Publicar
+
+El build es estático: `dist/index.html` + `dist/assets` + `dist/models`.
+
+```bash
+npm run build
+python3 -m http.server 8080 -d dist
+```
+
+No abras `dist/index.html` con `file://`: los módulos ES y `fetch()` de STL fallan sin servidor. Para "todo el mundo", sube `dist/` a GitHub Pages, Netlify o un servidor del laboratorio. Durante el taller el repo es privado; el release público se prepara con `docs/public-release.md`.
+
+## Límites de la v1
+
+- **No edita geometría paramétrica.** Importa STL (malla) y transforma; si hay que cambiar cotas, se cambia `skeleton_cad.py` y se regenera.
+- **No lamina.** Exporta STL en mm; el G-code se genera en Cura con el perfil del laboratorio.
+- **Sin backend ni cuentas.** Es local-first: cada alumno guarda su `.hl1proj` y lo comparte por Drive/Git. La biblioteca compartida y los roles quedan para una v2.
+- **Sin física/URDF.** CoM y τ son estimaciones con la masa del CAD; el cuerpo de 2 kg pide ≈2.45 N·m y no lo aguanta un MG996R directo.
+- **Una sola pieza del humanoide.** La v1 cubre el Módulo F; los módulos A–F y las interfaces al torso son la siguiente fase.
+
+## Roadmap
+
+1. **v1.1** — multi-módulo A–F, import STEP, etiquetas, undo/redo y biblioteca de componentes data-driven.
+2. **v1.2** — backend opcional para biblioteca compartida, cuentas y roles; el frontend no cambia.
+3. **v2** — STL → G-code, URDF/física y captura de visión (M5).
+
+## Estructura
+
+```text
+platform/
+  src/
+    App.svelte          UI de tres paneles y modos
+    lib/Viewport.svelte escena Three.js, STL, selección, enlaces
+    lib/project.ts      .hl1proj: crear, validar, serializar
+    lib/types.ts        contrato de datos
+  public/models/        STL + models.json (generados)
+  scripts/
+    export_models.py    CAD → STL + models.json
+    e2e-smoke.mjs       smoke test Playwright
+  tests/                Vitest
+```
