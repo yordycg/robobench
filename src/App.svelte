@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Viewport from './lib/Viewport.svelte';
   import NumField from './lib/NumField.svelte';
+  import Icon from './lib/Icon.svelte';
   import { loadModels } from './lib/modelsSource';
   import type {
     CustomPart,
@@ -37,12 +38,15 @@
   let author = $state('');
   let notes = $state('');
   let animating = $state(false);
-  let toast = $state('');
+  let statusMsg = $state('');
+  let filter = $state('');
+  let shortcutsOpen = $state(false);
   let viewport = $state<Viewport>();
   let projectInput: HTMLInputElement;
   let stlInput: HTMLInputElement;
   let raf = 0;
   let animT = 0;
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
 
   const groupLabels: Record<PartGroup, string> = {
     foot: 'Pie',
@@ -52,33 +56,50 @@
 
   const primitiveConfig: Record<
     PrimitiveType,
-    { name: string; color: Vec3; mass: number; note: string }
+    { name: string; color: Vec3; mass: number }
   > = {
-    servo_mg996: { name: 'Servo MG996R', color: [168, 85, 247], mass: 55, note: '5–6 V · 11 kg·cm' },
-    servo_mg90: { name: 'Servo MG90S', color: [192, 132, 252], mass: 13, note: 'micro servo' },
-    arduino_uno: { name: 'Arduino UNO', color: [20, 184, 166], mass: 25, note: 'placa de control' },
-    pvc_pipe: { name: 'Tubo PVC 1/2"', color: [148, 163, 184], mass: 30, note: 'Ø20 mm · 40 mm' },
-    pvc_tee: { name: 'T PVC 1/2"', color: [148, 163, 184], mass: 20, note: 'fitting' },
+    servo_mg996: { name: 'Servo MG996R', color: [168, 85, 247], mass: 55 },
+    servo_mg90: { name: 'Servo MG90S', color: [192, 132, 252], mass: 13 },
+    arduino_uno: { name: 'Arduino UNO', color: [20, 184, 166], mass: 25 },
+    pvc_pipe: { name: 'Tubo PVC 1/2"', color: [148, 163, 184], mass: 30 },
+    pvc_tee: { name: 'T PVC 1/2"', color: [148, 163, 184], mass: 20 },
   };
+
+  const modes: [Mode, string][] = [
+    ['assemble', 'Ensamblar'],
+    ['engineering', 'Ingeniería'],
+    ['electrical', 'Eléctrica'],
+    ['print', 'Imprimir'],
+    ['present', 'Presentar'],
+  ];
 
   let selectedBuiltin = $derived(model?.parts.find((p) => p.name === selected) ?? null);
   let selectedCustom = $derived(customParts.find((p) => p.id === selected) ?? null);
   let customMass = $derived(customParts.reduce((sum, p) => sum + p.mass_g, 0));
   let totalMass = $derived((model?.mass_g ?? 0) + customMass);
+  let servoLabel = $derived(`${model?.servos ?? 0} ${(model?.servos ?? 0) === 1 ? 'servo' : 'servos'}`);
+  let filteredParts = $derived(
+    (model?.parts ?? []).filter((p) =>
+      filter.trim() ? p.label.toLowerCase().includes(filter.trim().toLowerCase()) : true,
+    ),
+  );
 
   onMount(() => {
     try {
       payload = loadModels();
       resetForModel('P1', false);
     } catch (err) {
-      toast = err instanceof Error ? err.message : 'No se pudieron cargar los modelos';
+      showStatus(err instanceof Error ? err.message : 'No se pudieron cargar los modelos');
     }
+    window.addEventListener('keydown', handleKeys);
+    return () => window.removeEventListener('keydown', handleKeys);
   });
 
-  function showToast(message: string) {
-    toast = message;
-    setTimeout(() => {
-      if (toast === message) toast = '';
+  function showStatus(message: string) {
+    statusMsg = message;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      if (statusMsg === message) statusMsg = '';
     }, 2600);
   }
 
@@ -90,10 +111,8 @@
     selected = null;
     visibility = {};
     const next = payload?.models[id];
-    if (next) {
-      for (const part of next.parts) visibility[part.name] = true;
-    }
-    if (announce) showToast(`Modelo ${id} cargado`);
+    if (next) for (const part of next.parts) visibility[part.name] = true;
+    if (announce) showStatus(`Esqueleto ${id} cargado`);
   }
 
   function setPose(key: keyof Pose, value: number) {
@@ -132,6 +151,10 @@
     raf = requestAnimationFrame(tick);
   }
 
+  function fit() {
+    viewport?.fitView();
+  }
+
   function addPrimitive(type: PrimitiveType) {
     const cfg = primitiveConfig[type];
     const n = customParts.length;
@@ -152,7 +175,7 @@
     customParts = [...customParts, part];
     selected = part.id;
     mode = 'assemble';
-    showToast(`${cfg.name} agregado`);
+    showStatus(`${cfg.name} agregado`);
   }
 
   async function importStl(event: Event) {
@@ -178,7 +201,7 @@
     selected = part.id;
     mode = 'assemble';
     input.value = '';
-    showToast(`STL importado: ${part.name}`);
+    showStatus(`STL importado: ${part.name}`);
   }
 
   function setCustomName(id: string, name: string) {
@@ -203,8 +226,7 @@
   }
 
   function hexToRgb(hex: string): Vec3 {
-    const clean = hex.replace('#', '');
-    const num = parseInt(clean, 16);
+    const num = parseInt(hex.replace('#', ''), 16);
     return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
   }
 
@@ -219,7 +241,7 @@
   function deleteCustom(id: string) {
     customParts = customParts.filter((p) => p.id !== id);
     if (selected === id) selected = null;
-    showToast('Pieza eliminada');
+    showStatus('Pieza eliminada');
   }
 
   function saveProject() {
@@ -237,7 +259,7 @@
       notes,
     };
     downloadText(`${safeFileName(projectName)}.hl1proj`, serializeProject(project));
-    showToast('Proyecto guardado');
+    showStatus('Proyecto guardado');
   }
 
   async function loadProject(event: Event) {
@@ -257,9 +279,9 @@
       author = project.author;
       notes = project.notes;
       selected = null;
-      showToast('Proyecto cargado');
+      showStatus('Proyecto cargado');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Proyecto inválido');
+      showStatus(err instanceof Error ? err.message : 'Proyecto inválido');
     } finally {
       input.value = '';
     }
@@ -277,7 +299,7 @@
     author = fresh.author;
     notes = fresh.notes;
     selected = null;
-    showToast('Proyecto nuevo');
+    showStatus('Proyecto nuevo');
   }
 
   function downloadBlob(blob: Blob, name: string) {
@@ -296,9 +318,9 @@
     try {
       const { blob, name } = viewport.exportStl(scope);
       downloadBlob(blob, name);
-      showToast(`STL exportado: ${name}`);
+      showStatus(`STL exportado: ${name}`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'No se pudo exportar');
+      showStatus(err instanceof Error ? err.message : 'No se pudo exportar');
     }
   }
 
@@ -309,163 +331,183 @@
     a.href = url;
     a.download = `${modelId}_captura.png`;
     a.click();
-    showToast('Captura descargada');
+    showStatus('Captura descargada');
+  }
+
+  function handleKeys(event: KeyboardEvent) {
+    const target = event.target as HTMLElement | null;
+    const typing = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+    if (typing) {
+      if (event.key === 'Escape') target?.blur();
+      return;
+    }
+    if (event.key === 'Escape') {
+      if (shortcutsOpen) shortcutsOpen = false;
+      else selected = null;
+      return;
+    }
+    if (event.key === '?') {
+      shortcutsOpen = !shortcutsOpen;
+      return;
+    }
+    if (shortcutsOpen) return;
+    if (event.key === '1') return resetForModel('P1');
+    if (event.key === '2') return resetForModel('P2');
+    if (event.key === '3') return resetForModel('P3');
+    if (event.key.toLowerCase() === 'c') return void (cut = !cut);
+    if (event.key.toLowerCase() === 'a') return toggleAnim();
+    if (event.key.toLowerCase() === 'f') return fit();
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      return saveProject();
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') {
+      event.preventDefault();
+      return projectInput?.click();
+    }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selectedCustom) {
+      event.preventDefault();
+      deleteCustom(selectedCustom.id);
+    }
   }
 </script>
 
 <div class="app">
-  <header>
+  <header class="topbar">
     <div class="brand">
-      <span class="logo">HL1</span>
-      <div>
-        <strong>Plataforma de ensamble</strong>
-        <small>Módulo F · esqueleto PVC</small>
-      </div>
+      <span class="monogram">HL1</span>
+      <span class="brand-copy">
+        <strong>Ensamblador</strong>
+        <small>Módulo F</small>
+      </span>
     </div>
-    <input class="project-name" bind:value={projectName} aria-label="Nombre del proyecto" />
-    <div class="actions">
-      <button onclick={newProject}>Nuevo</button>
-      <button onclick={saveProject}>Guardar</button>
-      <button onclick={() => projectInput.click()}>Cargar</button>
-      <button onclick={() => stlInput.click()}>Importar STL</button>
-      <input
-        bind:this={projectInput}
-        type="file"
-        accept=".hl1proj,.json,application/json"
-        hidden
-        onchange={loadProject}
-      />
-      <input
-        bind:this={stlInput}
-        type="file"
-        accept=".stl,model/stl,application/sla"
-        hidden
-        onchange={importStl}
-      />
+
+    <div class="project-field">
+      <label for="project-name">Proyecto</label>
+      <input id="project-name" bind:value={projectName} spellcheck="false" />
+    </div>
+
+    <div class="file-actions">
+      <button class="ghost" onclick={newProject} title="Nuevo proyecto (limpia la escena)">
+        <Icon name="plus" size={14} /> Nuevo
+      </button>
+      <button class="ghost" onclick={() => projectInput.click()} title="Abrir .hl1proj (Ctrl/Cmd+O)">
+        <Icon name="folder" size={14} /> Abrir
+      </button>
+      <button class="ghost" onclick={() => stlInput.click()} title="Importar un STL propio">
+        <Icon name="upload" size={14} /> Importar STL
+      </button>
+      <button class="primary" onclick={saveProject} title="Guardar proyecto (Ctrl/Cmd+S)">
+        <Icon name="save" size={14} /> Guardar
+      </button>
+      <input bind:this={projectInput} type="file" accept=".hl1proj,.json,application/json" hidden onchange={loadProject} />
+      <input bind:this={stlInput} type="file" accept=".stl,model/stl,application/sla" hidden onchange={importStl} />
     </div>
   </header>
 
-  <nav class="modes" aria-label="Modos de trabajo">
-    {#each [
-      ['assemble', 'Ensamblar'],
-      ['engineering', 'Ingeniería'],
-      ['electrical', 'Eléctrica'],
-      ['print', 'Imprimir'],
-      ['present', 'Presentar'],
-    ] as [id, label]}
-      <button class:active={mode === id} onclick={() => setMode(id)}>{label}</button>
-    {/each}
-    <span class="spacer"></span>
-    <span class="model-tag">{modelId}</span>
-  </nav>
+  <div class="modebar">
+    <nav class="modes" aria-label="Modos de trabajo">
+      {#each modes as [id, label]}
+        <button class:active={mode === id} onclick={() => setMode(id)}>{label}</button>
+      {/each}
+    </nav>
+    <div class="model-switch">
+      <span>Esqueleto</span>
+      {#each ['P1', 'P2', 'P3'] as id}
+        <button class:active={modelId === id} onclick={() => resetForModel(id)}>{id}</button>
+      {/each}
+    </div>
+  </div>
 
-  <main class="main">
-    <aside class="left">
-      <section class="card">
-        <div class="card-title">Modelo</div>
-        <div class="model-tabs">
-          {#each ['P1', 'P2', 'P3'] as id}
-            <button class:active={modelId === id} onclick={() => resetForModel(id)}>{id}</button>
-          {/each}
-        </div>
-        {#if model}
-          <h2>{model.title}</h2>
-          <p class="muted">{model.sub}</p>
-        {/if}
-      </section>
+  <main class="workspace">
+    <aside class="panel parts-panel">
+      <div class="panel-head">
+        <span class="panel-title">Piezas</span>
+        <span class="count" data-testid="part-count">{model?.parts.length ?? 0}</span>
+        <input
+          class="search"
+          type="search"
+          placeholder="Filtrar"
+          aria-label="Filtrar piezas"
+          bind:value={filter}
+        />
+      </div>
 
       {#if model}
-        <section class="card tree">
-          <div class="card-title">Piezas · {model.parts.length}</div>
-          {#each ['foot', 'toe', 'fixed'] as group}
+        <div class="model-caption" title={model.sub}>
+          <strong>{model.title}</strong>
+          <span>{model.sub}</span>
+        </div>
+      {/if}
+
+      <div class="tree">
+        {#each ['foot', 'toe', 'fixed'] as group}
+          {@const parts = filteredParts.filter((p) => p.group === group)}
+          {#if parts.length}
             <div class="group">
-              <div class="group-title">{groupLabel(group)}</div>
-              {#each model.parts.filter((p) => p.group === group) as part}
-                <div
-                  class="row"
-                  class:active={selected === part.name}
-                  onclick={() => (selected = part.name)}
-                  onkeydown={(e) => e.key === 'Enter' && (selected = part.name)}
-                  role="button"
-                  tabindex="0"
-                >
-                  <input
-                    type="checkbox"
-                    checked={visibility[part.name] !== false}
-                    onclick={(e) => e.stopPropagation()}
-                    onchange={() => toggleVisibility(part.name)}
-                    aria-label={`Ver ${part.label}`}
-                  />
-                  <span class="name">{part.label}</span>
-                  <span class="mass">{part.mass_g.toFixed(1)} g</span>
-                </div>
-              {/each}
-            </div>
-          {/each}
-          {#if customParts.length}
-            <div class="group">
-              <div class="group-title">Agregadas</div>
-              {#each customParts as part}
-                <div
-                  class="row"
-                  class:active={selected === part.id}
-                  onclick={() => (selected = part.id)}
-                  onkeydown={(e) => e.key === 'Enter' && (selected = part.id)}
-                  role="button"
-                  tabindex="0"
-                >
-                  <input
-                    type="checkbox"
-                    checked={part.visible}
-                    onclick={(e) => e.stopPropagation()}
-                    onchange={() => setCustomVisible(part.id, !part.visible)}
-                    aria-label={`Ver ${part.name}`}
-                  />
-                  <span class="name">{part.name}</span>
-                  <span class="mass">{part.mass_g.toFixed(0)} g</span>
+              <div class="group-head"><span>{groupLabel(group)}</span><span>{parts.length}</span></div>
+              {#each parts as part}
+                <div class="part-row" class:active={selected === part.name}>
+                  <button class="part-main" onclick={() => (selected = part.name)}>
+                    <span class="part-label">{part.label}</span>
+                    <span class="part-mass">{part.mass_g.toFixed(1)} g</span>
+                  </button>
+                  <button
+                    class="eye"
+                    aria-label={`${visibility[part.name] === false ? 'Mostrar' : 'Ocultar'} ${part.label}`}
+                    aria-pressed={visibility[part.name] !== false}
+                    onclick={() => toggleVisibility(part.name)}
+                  >
+                    <Icon name={visibility[part.name] === false ? 'eye-off' : 'eye'} size={15} />
+                  </button>
                 </div>
               {/each}
             </div>
           {/if}
-        </section>
+        {/each}
 
-        <section class="card">
-          <div class="card-title">Biblioteca</div>
-          <div class="library">
-            <button onclick={() => addPrimitive('servo_mg996')}>Servo MG996R</button>
-            <button onclick={() => addPrimitive('servo_mg90')}>Servo MG90S</button>
-            <button onclick={() => addPrimitive('arduino_uno')}>Arduino UNO</button>
-            <button onclick={() => addPrimitive('pvc_pipe')}>Tubo PVC</button>
-            <button onclick={() => addPrimitive('pvc_tee')}>T PVC</button>
-            <button class="import" onclick={() => stlInput.click()}>Importar STL…</button>
+        {#if customParts.length}
+          <div class="group">
+            <div class="group-head"><span>Agregadas</span><span>{customParts.length}</span></div>
+            {#each customParts as part}
+              <div class="part-row" class:active={selected === part.id}>
+                <button class="part-main" onclick={() => (selected = part.id)}>
+                  <span class="part-label">{part.name}</span>
+                  <span class="part-mass">{part.mass_g.toFixed(0)} g</span>
+                </button>
+                <button
+                  class="eye"
+                  aria-label={`${part.visible ? 'Ocultar' : 'Mostrar'} ${part.name}`}
+                  aria-pressed={part.visible}
+                  onclick={() => setCustomVisible(part.id, !part.visible)}
+                >
+                  <Icon name={part.visible ? 'eye' : 'eye-off'} size={15} />
+                </button>
+              </div>
+            {/each}
           </div>
-          <p class="muted tiny">Los componentes son envolventes para ensamblar; la geometría final vive en el CAD.</p>
-        </section>
-      {/if}
-    </aside>
+        {/if}
 
-    <section class="center">
-      <div class="toolbar">
-        <div class="btns">
-          <button onclick={() => viewport?.setView('iso')}>Iso</button>
-          <button onclick={() => viewport?.setView('side')}>Lateral</button>
-          <button onclick={() => viewport?.setView('front')}>Frontal</button>
-          <button onclick={() => viewport?.setView('top')}>Superior</button>
-        </div>
-        <div class="btns">
-          <button class:active={cut} onclick={() => (cut = !cut)}>Corte</button>
-          <button class:active={animating} onclick={toggleAnim}>{animating ? 'Detener' : 'Animar'}</button>
-          <button
-            onclick={() => {
-              pose = { ankle: 0, toe: 0 };
-              explode = 0;
-              cut = false;
-            }}>Reset</button
-          >
-        </div>
+        {#if filter && filteredParts.length === 0}
+          <p class="empty-line">Sin coincidencias.</p>
+        {/if}
       </div>
 
-      <div class="canvas-wrap">
+      <div class="library-block">
+        <div class="group-head"><span>Biblioteca</span><span>agregar</span></div>
+        <div class="library">
+          <button onclick={() => addPrimitive('servo_mg996')}><Icon name="plus" size={13} /> Servo MG996R</button>
+          <button onclick={() => addPrimitive('servo_mg90')}><Icon name="plus" size={13} /> Servo MG90S</button>
+          <button onclick={() => addPrimitive('arduino_uno')}><Icon name="plus" size={13} /> Arduino UNO</button>
+          <button onclick={() => addPrimitive('pvc_pipe')}><Icon name="plus" size={13} /> Tubo PVC</button>
+          <button onclick={() => addPrimitive('pvc_tee')}><Icon name="plus" size={13} /> T PVC</button>
+          <button class="import-line" onclick={() => stlInput.click()}><Icon name="upload" size={13} /> Importar STL propio</button>
+        </div>
+      </div>
+    </aside>
+
+    <section class="stage">
+      <div class="stage-view">
         {#if model}
           <Viewport
             bind:this={viewport}
@@ -479,188 +521,178 @@
             onselect={(id) => (selected = id)}
           />
         {:else}
-          <div class="empty">Cargando plataforma…</div>
+          <div class="stage-empty">Cargando plataforma…</div>
         {/if}
+
+        <div class="view-tools">
+          <button onclick={() => viewport?.setView('iso')}>Iso</button>
+          <button onclick={() => viewport?.setView('side')}>Lateral</button>
+          <button onclick={() => viewport?.setView('front')}>Frontal</button>
+          <button onclick={() => viewport?.setView('top')}>Superior</button>
+          <button onclick={fit} title="Encuadrar (F)"><Icon name="fit" size={13} /></button>
+        </div>
+
+        <div class="stage-tools">
+          <button class:active={cut} onclick={() => (cut = !cut)} title="Corte del tobillo (C)">
+            <Icon name="cut" size={13} /> Corte
+          </button>
+          <button class:active={animating} onclick={toggleAnim} title="Animar pose (A)">
+            <Icon name={animating ? 'pause' : 'play'} size={13} /> {animating ? 'Detener' : 'Animar'}
+          </button>
+          <button
+            onclick={() => {
+              pose = { ankle: 0, toe: 0 };
+              explode = 0;
+              cut = false;
+            }}
+            title="Volver a la pose neutral"
+          >
+            <Icon name="reset" size={13} /> Reset
+          </button>
+        </div>
+
+        <div class="axis" title="Convención de ejes: X largo, Y ancho, Z alto">
+          <svg viewBox="0 0 56 56" aria-hidden="true">
+            <path d="M10 46 H46" stroke="#8f969e" stroke-width="1.2" />
+            <path d="M10 46 L30 30" stroke="#8f969e" stroke-width="1.2" />
+            <path d="M10 46 V10" stroke="#e8590c" stroke-width="1.2" />
+            <text x="48" y="49">X</text>
+            <text x="31" y="28">Y</text>
+            <text x="6" y="8">Z</text>
+          </svg>
+        </div>
+
+        <div class="stage-meta">
+          <span>mm</span><span>Z arriba</span>
+          <span>{model ? `${(model.bbox.x[1] - model.bbox.x[0]).toFixed(0)} × ${(model.bbox.y[1] - model.bbox.y[0]).toFixed(0)} × ${(model.bbox.z[1] - model.bbox.z[0]).toFixed(0)} mm` : ''}</span>
+        </div>
       </div>
 
-      <div class="timeline">
+      <div class="sliders">
         <label>
-          <span>Tobillo θ1</span>
-          <input
-            type="range"
-            min="-20"
-            max="30"
-            step="1"
-            value={pose.ankle}
-            oninput={(e) => setPose('ankle', +e.currentTarget.value)}
-          />
+          <span>Tobillo</span>
+          <input type="range" min="-20" max="30" step="1" value={pose.ankle} oninput={(e) => setPose('ankle', +e.currentTarget.value)} />
           <b>{pose.ankle}°</b>
         </label>
         <label>
-          <span>Puntera θ2</span>
-          <input
-            type="range"
-            min="0"
-            max="45"
-            step="1"
-            value={pose.toe}
-            oninput={(e) => setPose('toe', +e.currentTarget.value)}
-          />
+          <span>Puntera</span>
+          <input type="range" min="0" max="45" step="1" value={pose.toe} oninput={(e) => setPose('toe', +e.currentTarget.value)} />
           <b>{pose.toe}°</b>
         </label>
         <label>
           <span>Despiece</span>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="1"
-            value={Math.round(explode * 100)}
-            oninput={(e) => (explode = +e.currentTarget.value / 100)}
-          />
+          <input type="range" min="0" max="100" step="1" value={Math.round(explode * 100)} oninput={(e) => (explode = +e.currentTarget.value / 100)} />
           <b>{Math.round(explode * 100)}%</b>
         </label>
-        <span class="status">
-          {selectedBuiltin?.label ?? selectedCustom?.name ?? 'Sin selección'} ·
-          {totalMass.toFixed(1)} g
-        </span>
       </div>
     </section>
 
-    <aside class="right">
+    <aside class="panel inspector">
       {#if mode === 'assemble'}
         {#if selectedBuiltin}
-          <section class="card">
-            <div class="card-title">Inspector</div>
+          <div class="section">
+            <div class="panel-head"><span class="panel-title">Inspector</span><span class="kind">pieza CAD</span></div>
             <h2>{selectedBuiltin.label}</h2>
-            <p class="muted tiny">Pieza del CAD · grupo {groupLabels[selectedBuiltin.group]}</p>
-            <div class="kv">
+            <p class="muted">{groupLabel(selectedBuiltin.group)}</p>
+            <div class="data">
               <span>Masa</span><b>{selectedBuiltin.mass_g.toFixed(1)} g</b>
               <span>CoM</span><b>{selectedBuiltin.com_mm.map((n) => n.toFixed(1)).join(' / ')} mm</b>
-              <span>BBox</span><b>{selectedBuiltin.bbox[1].map((n) => n.toFixed(0)).join(' × ')} mm</b>
+              <span>Envolvente</span><b>{selectedBuiltin.bbox[1].map((n, i) => (n - selectedBuiltin.bbox[0][i]).toFixed(0)).join(' × ')} mm</b>
             </div>
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={visibility[selectedBuiltin.name] !== false}
-                onchange={() => toggleVisibility(selectedBuiltin.name)}
-              />
-              visible
-            </label>
-            <p class="muted tiny">
-              La geometría se edita en <code>skeleton_cad.py</code> y se regenera; aquí solo se ensambla y se mide.
-            </p>
-          </section>
+            <div class="row-actions">
+              <button class="ghost small" onclick={() => toggleVisibility(selectedBuiltin.name)}>
+                <Icon name={visibility[selectedBuiltin.name] === false ? 'eye-off' : 'eye'} size={13} />
+                {visibility[selectedBuiltin.name] === false ? 'Mostrar' : 'Ocultar'}
+              </button>
+            </div>
+            <p class="note">La geometría se edita en <code>skeleton_cad.py</code>. Aquí se ensambla, se mide y se documenta.</p>
+          </div>
         {:else if selectedCustom}
-          <section class="card">
-            <div class="card-title">Inspector</div>
-            <input
-              class="name-input"
-              value={selectedCustom.name}
-              oninput={(e) => setCustomName(selectedCustom.id, e.currentTarget.value)}
-              aria-label="Nombre de la pieza"
-            />
-            <p class="muted tiny">
-              {selectedCustom.kind === 'imported' ? 'STL importado' : selectedCustom.primitive} ·
-              masa estimada
-            </p>
+          <div class="section">
+            <div class="panel-head"><span class="panel-title">Inspector</span><span class="kind">agregada</span></div>
+            <input class="name-input" value={selectedCustom.name} oninput={(e) => setCustomName(selectedCustom.id, e.currentTarget.value)} aria-label="Nombre de la pieza" />
+            <p class="muted">{selectedCustom.kind === 'imported' ? 'STL importado' : selectedCustom.primitive}</p>
+
             <div class="field-row">
               <label>Masa <input type="number" value={selectedCustom.mass_g} oninput={(e) => setCustomMass(selectedCustom.id, +e.currentTarget.value)} /> g</label>
               <label>Color <input type="color" value={rgbToHex(selectedCustom.color)} oninput={(e) => setCustomColor(selectedCustom.id, e.currentTarget.value)} /></label>
             </div>
 
-            <div class="subhead">Posición (mm)</div>
+            <div class="subhead">Posición <em>mm</em></div>
             <div class="vec">
               {#each [0, 1, 2] as i}
-                <NumField
-                  label={['X', 'Y', 'Z'][i]}
-                  value={selectedCustom.transform.position[i]}
-                  onchange={(v) => setVec(selectedCustom.id, 'position', i, v)}
-                />
+                <NumField label={['X', 'Y', 'Z'][i]} value={selectedCustom.transform.position[i]} onchange={(v) => setVec(selectedCustom.id, 'position', i, v)} />
               {/each}
             </div>
-            <div class="subhead">Rotación (°)</div>
+            <div class="subhead">Rotación <em>°</em></div>
             <div class="vec">
               {#each [0, 1, 2] as i}
-                <NumField
-                  label={['X', 'Y', 'Z'][i]}
-                  value={selectedCustom.transform.rotation[i]}
-                  onchange={(v) => setVec(selectedCustom.id, 'rotation', i, v)}
-                />
+                <NumField label={['X', 'Y', 'Z'][i]} value={selectedCustom.transform.rotation[i]} onchange={(v) => setVec(selectedCustom.id, 'rotation', i, v)} />
               {/each}
             </div>
             <div class="subhead">Escala</div>
             <div class="vec">
               {#each [0, 1, 2] as i}
-                <NumField
-                  label={['X', 'Y', 'Z'][i]}
-                  value={selectedCustom.transform.scale[i]}
-                  step={0.1}
-                  onchange={(v) => setVec(selectedCustom.id, 'scale', i, v)}
-                />
+                <NumField label={['X', 'Y', 'Z'][i]} value={selectedCustom.transform.scale[i]} step={0.1} onchange={(v) => setVec(selectedCustom.id, 'scale', i, v)} />
               {/each}
             </div>
-            <label class="check">
-              <input
-                type="checkbox"
-                checked={selectedCustom.visible}
-                onchange={() => setCustomVisible(selectedCustom.id, !selectedCustom.visible)}
-              />
-              visible
-            </label>
-            <button class="danger" onclick={() => deleteCustom(selectedCustom.id)}>Eliminar pieza</button>
-          </section>
+            <div class="row-actions">
+              <button class="ghost small" onclick={() => setCustomVisible(selectedCustom.id, !selectedCustom.visible)}>
+                <Icon name={selectedCustom.visible ? 'eye' : 'eye-off'} size={13} />
+                {selectedCustom.visible ? 'Ocultar' : 'Mostrar'}
+              </button>
+              <button class="danger small" onclick={() => deleteCustom(selectedCustom.id)}>
+                <Icon name="trash" size={13} /> Eliminar
+              </button>
+            </div>
+          </div>
         {:else}
-          <section class="card">
-            <div class="card-title">Sin selección</div>
-            <h2>Elige una pieza</h2>
-            <p class="muted">
-              Haz clic en una pieza del árbol o en el modelo 3D. Arrastra para orbitar, rueda para
-              acercar y usa los sliders para mover tobillo y puntera.
-            </p>
-            <div class="kv">
-              <span>Piezas CAD</span><b>{model?.parts.length ?? 0}</b>
+          <div class="section">
+            <div class="panel-head"><span class="panel-title">Inspector</span><span class="kind">sin selección</span></div>
+            <p class="empty-lede">Elige una pieza para ver su masa, centro de masa y envolvente.</p>
+            <p class="muted">Arrastra para orbitar, rueda para acercar y usa los controles de abajo para mover tobillo y puntera.</p>
+            <ol class="steps">
+              <li>Selecciona una pieza.</li>
+              <li>Ajusta la pose o importa un STL.</li>
+              <li>Guarda el proyecto para compartirlo.</li>
+            </ol>
+            <div class="data">
+              <span>Piezas</span><b>{model?.parts.length ?? 0}</b>
               <span>Agregadas</span><b>{customParts.length}</b>
               <span>Masa módulo</span><b>{totalMass.toFixed(1)} g</b>
               <span>Servos</span><b>{model?.servos ?? 0}</b>
             </div>
-          </section>
+          </div>
         {/if}
       {:else if mode === 'engineering'}
-        <section class="card">
-          <div class="card-title">Ingeniería</div>
-          <h2>Masa y torque</h2>
-          <div class="kv">
-            <span>Módulo</span><b>{totalMass.toFixed(1)} g</b>
+        <div class="section">
+          <div class="panel-head"><span class="panel-title">Ingeniería</span><span class="kind">{modelId}</span></div>
+          <div class="data">
+            <span>Masa módulo</span><b>{totalMass.toFixed(1)} g</b>
             <span>Total CAD</span><b>{(model?.mass_total_g ?? 0).toFixed(1)} g</b>
             <span>CoM X</span><b>{(model?.com_mm[0] ?? 0).toFixed(1)} mm</b>
             <span>τ tobillo (FS 2.5)</span><b>{(model?.tau_own_nm ?? 0).toFixed(3)} N·m</b>
-            <span>Servo MG996R</span><b>≈ 1.08 N·m</b>
-            <span>Margen</span><b>{((1.08 / (model?.tau_own_nm || 1))).toFixed(1)}×</b>
+            <span>MG996R</span><b>≈ 1.08 N·m</b>
+            <span>Margen</span><b>{(1.08 / (model?.tau_own_nm || 1)).toFixed(1)}×</b>
           </div>
-          <p class="muted tiny">
-            CoM y τ son estimaciones con la masa del CAD; el cuerpo de 2 kg pide ≈ 2.45 N·m y no lo aguanta un servo directo.
-          </p>
-        </section>
-        <section class="card">
-          <div class="card-title">Piezas</div>
+          <p class="note">CoM y τ son estimaciones con la masa del CAD. El cuerpo de 2 kg pide ≈2.45 N·m y no lo aguanta un servo directo.</p>
+        </div>
+        <div class="section">
+          <div class="panel-head"><span class="panel-title">Piezas</span><span class="kind">masa</span></div>
           <table>
-            <thead><tr><th>Pieza</th><th>Grupo</th><th class="num">Masa</th></tr></thead>
             <tbody>
               {#each model?.parts ?? [] as part}
                 <tr onclick={() => { selected = part.name; mode = 'assemble'; }}>
                   <td>{part.label}</td>
-                  <td>{groupLabels[part.group]}</td>
                   <td class="num">{part.mass_g.toFixed(1)} g</td>
                 </tr>
               {/each}
             </tbody>
           </table>
-        </section>
+        </div>
       {:else if mode === 'electrical'}
-        <section class="card">
-          <div class="card-title">Eléctrica</div>
-          <h2>Pinout del módulo</h2>
+        <div class="section">
+          <div class="panel-head"><span class="panel-title">Eléctrica</span><span class="kind">D11 / D10</span></div>
           <table>
             <tbody>
               <tr><th>Tobillo</th><td class="num">D11</td><td>MG996R</td></tr>
@@ -669,22 +701,20 @@
               <tr><th>GND</th><td class="num">común</td><td>fuente + UNO + servos</td></tr>
             </tbody>
           </table>
-          <p class="muted tiny">
-            Nunca alimentes los servos desde el 5 V del Arduino. Fusible de 2 A, paro accesible y masa común.
-          </p>
-        </section>
-        <section class="card schematic">
+          <p class="note">No alimentes los servos desde el 5 V del Arduino. Fusible de 2 A, paro accesible y masa común.</p>
+        </div>
+        <div class="section schematic">
           <svg viewBox="0 0 320 210" role="img" aria-label="Esquema eléctrico del módulo">
-            <rect x="12" y="20" width="86" height="150" rx="8" />
+            <rect x="12" y="20" width="86" height="150" rx="2" />
             <text x="55" y="42" text-anchor="middle">Arduino</text>
             <text x="55" y="56" text-anchor="middle">UNO</text>
             <text x="88" y="86" text-anchor="end">D11</text>
             <text x="88" y="120" text-anchor="end">D10</text>
             <text x="88" y="154" text-anchor="end">GND</text>
-            <rect x="210" y="30" width="92" height="54" rx="8" />
+            <rect x="210" y="30" width="92" height="54" rx="2" />
             <text x="256" y="52" text-anchor="middle">Servo tobillo</text>
             <text x="256" y="68" text-anchor="middle">MG996R</text>
-            <rect x="210" y="110" width="92" height="54" rx="8" />
+            <rect x="210" y="110" width="92" height="54" rx="2" />
             <text x="256" y="132" text-anchor="middle">Servo puntera</text>
             <text x="256" y="148" text-anchor="middle">{model?.servos && model.servos > 1 ? 'MG90S' : 'pasiva'}</text>
             <path class="sig" d="M 98 82 H 170 V 45 H 210" />
@@ -692,89 +722,117 @@
             <path class="gnd" d="M 98 150 H 190 V 185 H 310" />
             <text class="note" x="12" y="200">Fuente 5–6 V + fusible 2 A + paro (no dibujados)</text>
           </svg>
-          <p class="muted tiny">Esquema de referencia; el cableado real se documenta en <code>twin/electronics/</code>.</p>
-        </section>
+          <p class="note">Esquema de referencia; el cableado real se documenta en <code>twin/electronics/</code>.</p>
+        </div>
       {:else if mode === 'print'}
-        <section class="card">
-          <div class="card-title">Imprimir</div>
-          <h2>{payload?.printer.name ?? 'Anet ET4'}</h2>
-          <div class="kv">
+        <div class="section">
+          <div class="panel-head"><span class="panel-title">Imprimir</span><span class="kind">STL</span></div>
+          <div class="data">
+            <span>Impresora</span><b>{payload?.printer.name ?? 'Anet ET4'}</b>
             <span>Laminador</span><b>{payload?.printer.slicer ?? 'Cura'}</b>
             <span>Capa</span><b>{payload?.printer.layer_mm ?? 0.2} mm</b>
             <span>Paredes</span><b>{payload?.printer.walls ?? 3}</b>
-            <span>Relleno</span><b>{payload?.printer.infill_pct ?? 25}%</b>
+            <span>Relleno</span><b>{payload?.printer.infill_pct ?? 25} %</b>
             <span>Material</span><b>{payload?.printer.material ?? 'PETG'}</b>
           </div>
           <div class="stack">
-            <button onclick={() => exportStl('assembly')}>Exportar ensamble STL</button>
-            <button onclick={() => exportStl('selected')} disabled={!selected}>Exportar selección STL</button>
+            <button class="primary" onclick={() => exportStl('assembly')}><Icon name="save" size={13} /> Exportar ensamble STL</button>
+            <button class="ghost" onclick={() => exportStl('selected')} disabled={!selected}><Icon name="save" size={13} /> Exportar selección STL</button>
           </div>
-          <p class="muted tiny">
-            La plataforma exporta STL en mm; el G-code se genera en Cura con el perfil del laboratorio. Imprime primero las articulaciones como probeta.
-          </p>
-        </section>
+          <p class="note">La plataforma exporta STL en mm; el G-code se genera en Cura con el perfil del laboratorio. Imprime primero las articulaciones como probeta.</p>
+        </div>
       {:else}
-        <section class="card">
-          <div class="card-title">Presentar</div>
-          <h2>Vista de demo</h2>
+        <div class="section">
+          <div class="panel-head"><span class="panel-title">Presentar</span><span class="kind">{modelId}</span></div>
           <div class="stack">
-            <button onclick={screenshot}>Captura PNG</button>
-            <button class:active={cut} onclick={() => (cut = !cut)}>Corte del tobillo</button>
-            <button onclick={() => (explode = explode > 0.5 ? 0 : 1)}>Despiece</button>
-            <button onclick={() => { pose = { ankle: 0, toe: 0 }; explode = 0; cut = false; }}>Reset de pose</button>
+            <button class="primary" onclick={screenshot}><Icon name="save" size={13} /> Captura PNG</button>
+            <button class="ghost" class:active={cut} onclick={() => (cut = !cut)}><Icon name="cut" size={13} /> Corte del tobillo</button>
+            <button class="ghost" onclick={() => (explode = explode > 0.5 ? 0 : 1)}><Icon name="cube" size={13} /> Despiece</button>
+            <button class="ghost" onclick={() => { pose = { ankle: 0, toe: 0 }; explode = 0; cut = false; }}><Icon name="reset" size={13} /> Reset de pose</button>
           </div>
-          <p class="muted tiny">
-            Para P3, activa <strong>corte</strong> y gira el modelo para mostrar los dos rodamientos 688ZZ dentro del tubo.
-          </p>
-          <div class="kv">
+          <p class="note">Para P3, activa el corte y gira el modelo para mostrar los dos rodamientos 688ZZ dentro del tubo.</p>
+          <div class="data">
             <span>Modelo</span><b>{modelId}</b>
             <span>Piezas</span><b>{model?.parts.length ?? 0}</b>
             <span>Masa</span><b>{totalMass.toFixed(1)} g</b>
           </div>
-        </section>
+        </div>
       {/if}
 
-      <section class="card">
-        <div class="card-title">Proyecto</div>
-        <label class="field">Nombre <input bind:value={projectName} /></label>
+      <div class="section project-section">
+        <div class="panel-head"><span class="panel-title">Proyecto</span><span class="kind">.hl1proj</span></div>
         <label class="field">Autor <input bind:value={author} placeholder="tu nombre" /></label>
         <label class="field">Notas <textarea bind:value={notes} rows="2"></textarea></label>
-        <div class="stack">
-          <button onclick={saveProject}>Guardar .hl1proj</button>
-          <button onclick={() => projectInput.click()}>Cargar .hl1proj</button>
-        </div>
-      </section>
+      </div>
     </aside>
   </main>
+
+  <footer class="statusbar">
+    <span class="status-left">mm</span>
+    <span class="status-left">Z arriba</span>
+    <span class="status-left">2 DoF</span>
+    <span class="status-message">{statusMsg || (selectedBuiltin?.label ?? selectedCustom?.name ?? 'Sin selección')}</span>
+    <span class="status-right">{totalMass.toFixed(1)} g</span>
+    <span class="status-right">{servoLabel}</span>
+    <button class="help" onclick={() => (shortcutsOpen = true)} title="Atajos de teclado (?)"><Icon name="help" size={13} /> Atajos</button>
+  </footer>
 </div>
 
-{#if toast}
-  <div class="toast">{toast}</div>
+{#if shortcutsOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" role="presentation" onclick={() => (shortcutsOpen = false)}>
+    <div class="modal" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="shortcuts-title" onclick={(e) => e.stopPropagation()}>
+      <div class="modal-head">
+        <h2 id="shortcuts-title">Atajos</h2>
+        <button class="icon-btn" onclick={() => (shortcutsOpen = false)} aria-label="Cerrar atajos"><Icon name="close" size={14} /></button>
+      </div>
+      <table class="shortcuts">
+        <tbody>
+          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td>Cambiar de esqueleto</td></tr>
+          <tr><td><kbd>C</kbd></td><td>Corte del tobillo</td></tr>
+          <tr><td><kbd>A</kbd></td><td>Animar la pose</td></tr>
+          <tr><td><kbd>F</kbd></td><td>Encuadrar el modelo</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Deseleccionar o cerrar</td></tr>
+          <tr><td><kbd>Supr</kbd></td><td>Eliminar pieza agregada</td></tr>
+          <tr><td><kbd>Ctrl</kbd> <kbd>S</kbd></td><td>Guardar proyecto</td></tr>
+          <tr><td><kbd>Ctrl</kbd> <kbd>O</kbd></td><td>Abrir proyecto</td></tr>
+          <tr><td><kbd>?</kbd></td><td>Mostrar esta ayuda</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
 {/if}
 
 <style>
   :global(:root) {
-    --bg: #0b1220;
-    --panel: #111a2e;
-    --card: #16213a;
-    --sec: #0f172a;
-    --border: #26324d;
-    --fg: #e5edf8;
-    --muted: #8fa0bb;
-    --primary: #38bdf8;
-    --ok: #34d399;
-    --warn: #fbbf24;
-    --bad: #f87171;
-    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --paper: #eceef0;
+    --surface: #f5f6f7;
+    --panel: #ffffff;
+    --ink: #1b1f23;
+    --ink-2: #4a525a;
+    --muted: #747c85;
+    --rule: #d3d8dc;
+    --rule-strong: #b6bdc4;
+    --accent: #e8590c;
+    --accent-2: #c94a06;
+    --accent-soft: #fbe9df;
+    --ok: #2b8a3e;
+    --bad: #c92a2a;
+    --viewport: #171a1e;
+    --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   :global(html), :global(body), :global(#app) {
     height: 100%;
     margin: 0;
   }
   :global(body) {
-    background: var(--bg);
-    color: var(--fg);
-    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }
   .app {
@@ -783,236 +841,476 @@
     flex-direction: column;
     min-height: 0;
   }
-  header {
+  button, input, textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    background: transparent;
+    border: 1px solid var(--rule-strong);
+    border-radius: 2px;
+    height: 26px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { background: #eef0f2; border-color: #9aa2aa; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  button:disabled { color: #a6adb4; cursor: not-allowed; background: transparent; }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 500;
+  }
+  button.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
+  button.ghost { background: transparent; }
+  button.ghost.active, button.active.ghost { border-color: var(--accent); color: var(--accent-2); background: var(--accent-soft); }
+  button.small { height: 24px; font-size: 11.5px; }
+  .icon-btn { width: 26px; padding: 0; justify-content: center; border-color: transparent; }
+  .icon-btn:hover { border-color: var(--rule-strong); }
+
+  header.topbar {
+    height: 52px;
+    flex: 0 0 52px;
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
+    gap: 18px;
+    padding: 0 12px;
     background: var(--panel);
+    border-bottom: 1px solid var(--rule-strong);
   }
-  .brand {
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 190px; }
+  .monogram {
+    font: 600 12px var(--mono);
+    letter-spacing: .04em;
+    border: 1px solid var(--ink);
+    border-radius: 2px;
+    padding: 4px 5px;
+    line-height: 1;
+  }
+  .brand-copy strong { display: block; font-size: 13px; font-weight: 600; line-height: 1.1; }
+  .brand-copy small { display: block; font-size: 10.5px; color: var(--muted); }
+  .project-field {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-width: 210px;
-  }
-  .logo {
-    font: 800 12px var(--mono);
-    letter-spacing: .08em;
-    color: #04121f;
-    background: var(--primary);
-    border-radius: 6px;
-    padding: 5px 7px;
-  }
-  .brand strong { display: block; font-size: 13px; line-height: 1.1; }
-  .brand small { display: block; font-size: 10px; color: var(--muted); }
-  .project-name {
     flex: 1;
     min-width: 120px;
-    max-width: 360px;
-    background: var(--sec);
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    color: var(--fg);
-    font: inherit;
-    font-size: 12px;
-    padding: 6px 8px;
+    max-width: 430px;
   }
-  .actions { display: flex; flex-wrap: wrap; gap: 5px; margin-left: auto; }
-  button {
-    font: inherit;
-    font-size: 11.5px;
-    color: var(--fg);
-    background: var(--sec);
-    border: 1px solid var(--border);
-    border-radius: 7px;
-    padding: 5px 9px;
-    cursor: pointer;
+  .project-field label { font-size: 10.5px; color: var(--muted); }
+  .project-field input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    background: transparent;
+    font-size: 13px;
+    font-weight: 500;
+    padding: 4px 1px;
+    border-radius: 0;
   }
-  button:hover { border-color: var(--primary); }
-  button:disabled { opacity: .45; cursor: not-allowed; }
-  button.active { border-color: var(--primary); color: var(--primary); background: #0b2233; }
-  .modes {
+  .project-field input:hover { border-bottom-color: var(--rule-strong); }
+  .project-field input:focus { outline: none; border-bottom-color: var(--accent); }
+  .file-actions { display: flex; gap: 5px; margin-left: auto; }
+
+  .modebar {
+    height: 36px;
+    flex: 0 0 36px;
     display: flex;
-    gap: 5px;
+    align-items: stretch;
+    padding: 0 12px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--rule);
+  }
+  .modes { display: flex; align-items: stretch; gap: 2px; }
+  .modes button {
+    border: 0;
+    border-radius: 0;
+    height: 100%;
+    padding: 0 11px;
+    color: var(--ink-2);
+    background: transparent;
+    border-bottom: 2px solid transparent;
+  }
+  .modes button:hover { background: #eceff1; }
+  .modes button.active { color: var(--accent-2); border-bottom-color: var(--accent); font-weight: 500; }
+  .model-switch {
+    margin-left: auto;
+    display: flex;
     align-items: center;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--border);
-    background: var(--panel);
+    gap: 2px;
+    font-size: 10.5px;
+    color: var(--muted);
   }
-  .modes .spacer { flex: 1; }
-  .model-tag {
-    font: 700 10px var(--mono);
-    color: var(--primary);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 3px 8px;
+  .model-switch > span { margin-right: 6px; }
+  .model-switch button {
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    height: 24px;
+    padding: 0 9px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-2);
   }
-  .main {
+  .model-switch button.active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-2);
+    font-weight: 500;
+  }
+
+  .workspace {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 270px minmax(0, 1fr) 330px;
-    gap: 8px;
-    padding: 8px;
+    grid-template-columns: 264px minmax(0, 1fr) 328px;
   }
-  .left, .right {
+  .panel {
+    background: var(--panel);
     min-height: 0;
     overflow: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-right: 2px;
   }
-  .center {
-    min-width: 0;
-    min-height: 0;
+  .parts-panel { border-right: 1px solid var(--rule-strong); overflow: hidden; }
+  .inspector { border-left: 1px solid var(--rule-strong); }
+  .panel-head {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 10px;
-  }
-  .card-title {
-    font-size: 9.5px;
-    letter-spacing: .08em;
-    text-transform: uppercase;
-    color: var(--muted);
-    margin-bottom: 6px;
-  }
-  h2 { font-size: 13px; margin: 4px 0 4px; line-height: 1.25; }
-  .muted { color: var(--muted); font-size: 11px; line-height: 1.45; margin: 0; }
-  .tiny { font-size: 10.5px; margin-top: 6px; }
-  .model-tabs { display: flex; gap: 5px; margin-bottom: 6px; }
-  .model-tabs button { flex: 1; font-weight: 700; }
-  .group { margin-top: 7px; }
-  .group-title {
-    font-size: 9.5px;
-    text-transform: uppercase;
-    letter-spacing: .06em;
-    color: var(--muted);
-    margin: 4px 0 3px;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: 16px 1fr auto;
-    gap: 5px;
     align-items: center;
-    padding: 3px 5px;
-    border-radius: 5px;
-    cursor: pointer;
-    font-size: 11px;
+    gap: 7px;
+    height: 34px;
+    flex: 0 0 34px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--rule);
   }
-  .row:hover { background: #1b2740; }
-  .row.active { background: #0b2233; outline: 1px solid var(--primary); }
-  .row input { accent-color: var(--primary); }
-  .row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row .mass { font-family: var(--mono); font-size: 9.5px; color: var(--muted); }
-  .library { display: grid; gap: 4px; }
-  .library button { text-align: left; }
-  .library .import { border-color: var(--primary); color: var(--primary); }
-  .toolbar {
+  .panel-title { font-size: 11.5px; font-weight: 600; }
+  .count, .kind {
+    font: 10.5px var(--mono);
+    color: var(--muted);
+    margin-left: auto;
+  }
+  .kind {
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 1px 5px;
+    text-transform: none;
+  }
+  .search {
+    width: 84px;
+    height: 24px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0 6px;
+    font-size: 11px;
+    background: var(--surface);
+  }
+  .search:focus { background: #fff; border-color: var(--accent); outline: none; }
+  .model-caption {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--rule);
+    display: grid;
+    gap: 2px;
+  }
+  .model-caption strong { font-size: 12px; font-weight: 600; line-height: 1.3; }
+  .model-caption span {
+    font-size: 10.5px;
+    color: var(--muted);
+    line-height: 1.4;
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 8px; }
+  .group { padding-top: 4px; }
+  .group-head {
     display: flex;
     justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .btns { display: flex; gap: 5px; flex-wrap: wrap; }
-  .canvas-wrap {
-    flex: 1;
-    min-height: 0;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    overflow: hidden;
-    background: var(--sec);
-  }
-  .empty { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: 12px; }
-  .timeline {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
-    gap: 10px;
     align-items: center;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 8px 10px;
+    padding: 5px 10px 3px;
+    font-size: 10.5px;
+    color: var(--muted);
+    border-bottom: 1px solid var(--rule);
   }
-  .timeline label {
+  .part-row {
+    display: flex;
+    align-items: center;
+    border-left: 2px solid transparent;
+    padding-right: 4px;
+  }
+  .part-row:hover { background: #f0f2f4; }
+  .part-row.active { background: var(--accent-soft); border-left-color: var(--accent); }
+  .part-main {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 6px 0 10px;
+    text-align: left;
+  }
+  .part-main:hover { background: transparent; }
+  .part-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .part-mass { font: 10.5px var(--mono); color: var(--muted); }
+  .eye {
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: 2px;
+    padding: 0;
+    justify-content: center;
+    color: var(--muted);
+  }
+  .eye:hover { color: var(--ink); background: #e6e9ec; border: 0; }
+  .empty-line { padding: 10px; font-size: 11.5px; color: var(--muted); }
+  .library-block { flex: 0 0 auto; border-top: 1px solid var(--rule-strong); padding-bottom: 8px; }
+  .library { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 6px 8px 0; }
+  .library button {
+    justify-content: flex-start;
+    border-color: transparent;
+    font-size: 11px;
+    height: 25px;
+    padding: 0 5px;
+    color: var(--ink-2);
+  }
+  .library button:hover { border-color: var(--rule); background: var(--surface); }
+  .library .import-line { grid-column: 1 / -1; border-color: var(--rule); color: var(--accent-2); }
+
+  .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--viewport); }
+  .stage-view { position: relative; flex: 1; min-height: 0; }
+  .stage-empty { display: grid; place-items: center; height: 100%; color: #a7adb5; font-size: 12px; }
+  .view-tools, .stage-tools {
+    position: absolute;
+    top: 10px;
+    display: flex;
+    gap: 2px;
+    z-index: 2;
+  }
+  .view-tools { left: 10px; }
+  .stage-tools { right: 10px; }
+  .view-tools button, .stage-tools button {
+    height: 24px;
+    border: 1px solid #3a4148;
+    border-radius: 2px;
+    background: rgba(14, 17, 20, .82);
+    color: #c7cdd3;
+    font-size: 10.5px;
+    padding: 0 7px;
+  }
+  .view-tools button:hover, .stage-tools button:hover { background: #24292f; border-color: #5a636c; }
+  .stage-tools button.active { border-color: var(--accent); color: #ffb08a; }
+  .axis {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    width: 56px;
+    height: 56px;
+    z-index: 2;
+    opacity: .8;
+  }
+  .axis svg { width: 100%; height: 100%; }
+  .axis text { fill: #b6bdc4; font: 9px var(--mono); }
+  .stage-meta {
+    position: absolute;
+    right: 10px;
+    bottom: 10px;
+    z-index: 2;
+    display: flex;
+    gap: 8px;
+    border: 1px solid #3a4148;
+    background: rgba(14, 17, 20, .72);
+    padding: 3px 6px;
+    font: 9.5px var(--mono);
+    color: #9aa2aa;
+  }
+  .sliders {
+    flex: 0 0 44px;
     display: grid;
-    grid-template-columns: auto 1fr auto;
-    gap: 6px;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 16px;
+    align-items: center;
+    padding: 0 12px;
+    background: var(--surface);
+    border-top: 1px solid var(--rule-strong);
+  }
+  .sliders label {
+    display: grid;
+    grid-template-columns: auto 1fr 34px;
+    gap: 7px;
     align-items: center;
     font-size: 10.5px;
     color: var(--muted);
   }
-  .timeline input { width: 100%; accent-color: var(--primary); }
-  .timeline b { font-family: var(--mono); font-size: 10.5px; color: var(--fg); min-width: 30px; text-align: right; }
-  .status { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
-  .kv { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; margin: 8px 0; font-size: 11px; }
-  .kv span { color: var(--muted); }
-  .kv b { font-family: var(--mono); font-size: 11px; text-align: right; }
-  .check { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); margin-top: 6px; }
-  .check input { accent-color: var(--primary); }
-  .name-input, .field input, .field textarea {
-    width: 100%;
-    background: var(--sec);
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    color: var(--fg);
-    font: inherit;
-    font-size: 11.5px;
-    padding: 5px 7px;
+  .sliders input { width: 100%; accent-color: var(--accent); }
+  .sliders b { font: 10.5px var(--mono); color: var(--ink); text-align: right; }
+
+  .section { padding: 10px 12px; border-bottom: 1px solid var(--rule); }
+  .section:last-child { border-bottom: 0; }
+  .section h2 { font-size: 14px; font-weight: 600; margin: 8px 0 2px; line-height: 1.25; }
+  .empty-lede { font-size: 12.5px; color: var(--ink-2); margin: 9px 0 4px; }
+  .muted { color: var(--muted); font-size: 11.5px; margin: 0; line-height: 1.45; }
+  .note {
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.45;
+    margin: 9px 0 0;
+    padding-left: 8px;
+    border-left: 2px solid var(--rule);
   }
-  .name-input { font-size: 13px; font-weight: 700; }
-  .field { display: grid; gap: 3px; font-size: 10.5px; color: var(--muted); margin-top: 6px; }
-  .field textarea { resize: vertical; }
+  .note code { font: 10px var(--mono); color: var(--ink-2); }
+  .data { display: grid; grid-template-columns: 1fr auto; gap: 5px 10px; margin: 9px 0; font-size: 11.5px; }
+  .data span { color: var(--muted); }
+  .data b { font: 11.5px var(--mono); font-weight: 500; text-align: right; }
+  .row-actions { display: flex; gap: 5px; margin-top: 8px; }
+  .danger { border-color: #d9a3a3; color: var(--bad); }
+  .danger:hover { background: #fbeaea; border-color: var(--bad); }
+  .stack { display: grid; gap: 5px; margin-top: 9px; }
+  .name-input {
+    width: 100%;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 5px 6px;
+    font-size: 13px;
+    font-weight: 500;
+    margin-top: 8px;
+  }
   .field-row { display: flex; gap: 10px; align-items: end; margin-top: 8px; }
   .field-row label { display: grid; gap: 3px; font-size: 10.5px; color: var(--muted); }
-  .field-row input[type="number"] { width: 70px; background: var(--sec); border: 1px solid var(--border); border-radius: 5px; color: var(--fg); padding: 3px 5px; font: inherit; font-size: 11px; }
-  .field-row input[type="color"] { width: 36px; height: 26px; background: none; border: 1px solid var(--border); border-radius: 5px; }
-  .subhead { font-size: 9.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 9px 0 3px; }
+  .field-row input[type="number"] {
+    width: 66px;
+    height: 24px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 0 5px;
+    font: 11px var(--mono);
+  }
+  .field-row input[type="color"] {
+    width: 34px;
+    height: 24px;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    background: none;
+    padding: 1px;
+  }
+  .subhead {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--muted);
+    margin: 10px 0 3px;
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 2px;
+  }
+  .subhead em { font-style: normal; font-family: var(--mono); }
   .vec { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
-  .stack { display: grid; gap: 5px; margin-top: 8px; }
-  .danger { border-color: #6b2424; color: var(--bad); margin-top: 8px; }
-  table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
-  th, td { text-align: left; padding: 4px 5px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-size: 9.5px; text-transform: uppercase; }
-  td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
-  tbody tr:hover { background: #1b2740; cursor: pointer; }
+  .steps { margin: 8px 0; padding-left: 18px; font-size: 11.5px; color: var(--ink-2); line-height: 1.6; }
+  .field { display: grid; gap: 3px; font-size: 10.5px; color: var(--muted); margin-top: 7px; }
+  .field input, .field textarea {
+    width: 100%;
+    border: 1px solid var(--rule);
+    border-radius: 2px;
+    padding: 5px 6px;
+    font-size: 12px;
+    background: #fff;
+  }
+  .field textarea { resize: vertical; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 4px 3px; border-bottom: 1px solid var(--rule); }
+  th { color: var(--muted); font-weight: 400; }
+  td.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+  tbody tr:hover { background: var(--surface); cursor: pointer; }
   .schematic svg { width: 100%; height: auto; }
-  .schematic rect { fill: var(--sec); stroke: #3b4b6b; stroke-width: 1.4; }
-  .schematic text { fill: var(--fg); font: 10px var(--mono); }
-  .schematic .sig { fill: none; stroke: var(--primary); stroke-width: 2; }
+  .schematic rect { fill: #fff; stroke: var(--rule-strong); stroke-width: 1.2; }
+  .schematic text { fill: var(--ink-2); font: 10px var(--mono); }
+  .schematic .sig { fill: none; stroke: var(--accent); stroke-width: 2; }
   .schematic .sig2 { fill: none; stroke: var(--ok); stroke-width: 2; }
   .schematic .gnd { fill: none; stroke: var(--muted); stroke-width: 2; }
   .schematic .note { fill: var(--muted); font-size: 8.5px; }
-  code { font-family: var(--mono); font-size: 10px; color: var(--primary); }
-  .toast {
-    position: fixed;
-    right: 14px;
-    bottom: 14px;
-    background: var(--panel);
-    border: 1px solid var(--primary);
-    border-radius: 8px;
-    padding: 8px 12px;
-    font-size: 11.5px;
-    color: var(--fg);
-    box-shadow: 0 8px 24px rgba(0,0,0,.35);
-    z-index: 50;
+
+  .statusbar {
+    flex: 0 0 26px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 10px;
+    background: var(--surface);
+    border-top: 1px solid var(--rule-strong);
+    font: 10px var(--mono);
+    color: var(--muted);
   }
-  @media (max-width: 1100px) {
-    .main { grid-template-columns: 230px minmax(0, 1fr) 290px; }
+  .status-message { color: var(--accent-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .status-right { margin-left: auto; }
+  .help { border: 0; height: 20px; font-size: 10px; color: var(--muted); padding: 0 4px; }
+  .help:hover { color: var(--ink); background: #e6e9ec; border: 0; }
+
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(27, 31, 35, .45);
+    display: grid;
+    place-items: center;
+    z-index: 100;
+  }
+  .modal {
+    width: 380px;
+    max-width: calc(100vw - 32px);
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: 2px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, .18);
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .modal-head h2 { font-size: 13px; margin: 0; font-weight: 600; }
+  .shortcuts td { padding: 6px 10px; border-bottom: 1px solid var(--rule); font-size: 11.5px; }
+  .shortcuts td:first-child { width: 132px; white-space: nowrap; }
+  kbd {
+    font: 10px var(--mono);
+    border: 1px solid var(--rule-strong);
+    border-bottom-width: 2px;
+    border-radius: 2px;
+    padding: 1px 4px;
+    background: var(--surface);
+    color: var(--ink-2);
+  }
+
+  @media (max-width: 1120px) {
+    .workspace { grid-template-columns: 232px minmax(0, 1fr) 292px; }
+    .brand-copy small { display: none; }
   }
   @media (max-width: 900px) {
     :global(body) { overflow: auto; }
     .app { height: auto; min-height: 100vh; }
-    .main { grid-template-columns: 1fr; }
-    .canvas-wrap { min-height: 60vh; }
-    .timeline { grid-template-columns: 1fr; }
+    .workspace { grid-template-columns: 1fr; }
+    .parts-panel, .inspector { border: 0; border-top: 1px solid var(--rule-strong); max-height: 46vh; }
+    .stage-view { min-height: 58vh; }
+    .project-field { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
   }
 </style>

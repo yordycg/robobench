@@ -8,6 +8,18 @@
 
 Doble clic en [`HL1_platform.html`](HL1_platform.html). Es **un solo archivo**: JS, CSS y los 60 STL van embebidos. Funciona bajo `file://`, sin servidor, sin `npm` y sin internet. Los comandos de abajo son solo para desarrollar o regenerar el HTML.
 
+## Diseño de la interfaz
+
+Brief: **mesa de trabajo técnica**, no dashboard SaaS. El visor 3D es el protagonista; el chrome es papel frío, grafito y un solo acento naranja de seguridad, con la densidad de una herramienta CAD/EDA.
+
+- **Tipografía:** IBM Plex Sans para la UI e IBM Plex Mono para medidas, masas y datos. Nada de Inter.
+- **Paleta:** papel `#eceef0`, panel `#ffffff`, tinta `#1b1f23`, regla `#d3d8dc`, acento `#e8590c`; visor `#171a1e`.
+- **Layout:** barra de proyecto, franja de modos, tres paneles (ledger de piezas, visor, ficha técnica) y barra de estado. Sin tarjetas ni sombras en el chrome.
+- **Reglas:** radios de 2 px, reglas de 1 px, iconos de línea, un solo acento, movimiento solo como respuesta a una acción, foco visible.
+- **Paleta 3D de visualización:** PVC gris, impresos azul petróleo, servos tan, acero claro, bielas ocre. Es solo de pantalla; los colores del CAD no cambian.
+
+La guía usada es **`frontend-design` de Anthropic**, la skill de diseño más adoptada para agentes: exige un brief específico, tipografía deliberada y evitar los tells de UI generada (gradientes, glass, tarjetas idénticas, mayúsculas de etiqueta, cian/púrpura). También se revisó `web-design-guidelines` de Vercel para foco, contraste y semántica.
+
 ## Stack
 
 - **Vite + TypeScript + Svelte 5 + Three.js**.

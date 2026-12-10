@@ -55,25 +55,29 @@ const check = (condition, message) => {
 
 try {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => document.body.innerText.toLowerCase().includes('piezas · 19'), null, {
-    timeout: 30000,
-  });
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="part-count"]')?.textContent === '19',
+    null,
+    { timeout: 30000 },
+  );
   check(true, 'P1 carga 19 piezas');
 
   await page.getByRole('button', { name: 'P3', exact: true }).click();
-  await page.waitForFunction(() => document.body.innerText.toLowerCase().includes('piezas · 21'), null, {
-    timeout: 30000,
-  });
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="part-count"]')?.textContent === '21',
+    null,
+    { timeout: 30000 },
+  );
   check(
     (await page.locator('body').innerText()).includes('Tubo + rodamientos 688ZZ'),
     'P3 carga 21 piezas',
   );
 
   await page.getByRole('button', { name: 'Ingeniería', exact: true }).click();
-  check((await page.locator('body').innerText()).includes('Masa y torque'), 'modo Ingeniería');
+  check((await page.locator('body').innerText()).includes('τ tobillo'), 'modo Ingeniería');
 
   await page.getByRole('button', { name: 'Eléctrica', exact: true }).click();
-  check((await page.locator('body').innerText()).includes('Pinout del módulo'), 'modo Eléctrica');
+  check((await page.locator('body').innerText()).includes('D11'), 'modo Eléctrica');
 
   await page.getByRole('button', { name: 'Imprimir', exact: true }).click();
   check((await page.locator('body').innerText()).includes('Anet ET4'), 'modo Imprimir');
@@ -92,7 +96,7 @@ try {
   await page.getByRole('button', { name: 'Ensamblar', exact: true }).click();
   await page.getByText('Tubo talón', { exact: true }).click();
   check(
-    (await page.locator('body').innerText()).includes('Pieza del CAD'),
+    (await page.locator('body').innerText()).includes('pieza CAD'),
     'selección de pieza y inspector',
   );
 

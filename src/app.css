@@ -1,3 +1,9 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
 * {
   box-sizing: border-box;
 }
@@ -9,7 +15,7 @@ body {
 }
 
 body {
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -21,6 +27,6 @@ select {
 }
 
 ::selection {
-  background: #38bdf8;
-  color: #04121f;
+  background: #f7c9ae;
+  color: #1b1f23;
 }

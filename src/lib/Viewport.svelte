@@ -36,6 +36,7 @@
   let loading = $state(true);
   let error = $state('');
   let ready = $state(false);
+  let hover = $state<{ x: number; y: number; label: string } | null>(null);
 
   let scene: THREE.Scene;
   let camera: THREE.PerspectiveCamera;
@@ -56,13 +57,29 @@
   let resizeObserver: ResizeObserver;
 
   const loader = new STLLoader();
+
+  // Paleta de visualización de la interfaz. No cambia los colores del CAD:
+  // solo reasigna los colores de ingeniería a una gama más sobria.
+  const DISPLAY: Record<string, Vec3> = {
+    '148,163,184': [154, 164, 174], // PVC
+    '56,189,248': [79, 122, 138], // impreso
+    '168,85,247': [160, 131, 106], // servo MG996R
+    '192,132,252': [168, 150, 130], // servo MG90S
+    '203,213,225': [201, 206, 212], // acero
+    '52,211,153': [124, 154, 109], // elástico
+    '251,191,36': [192, 138, 62], // biela
+    '244,114,182': [176, 106, 106], // STL importado
+    '100,116,139': [120, 128, 138], // banco
+    '20,184,166': [96, 134, 120], // Arduino
+  };
+  const displayColor = (c: Vec3): Vec3 => DISPLAY[c.join(',')] ?? c;
   const palette = (c: Vec3) => new THREE.Color(c[0] / 255, c[1] / 255, c[2] / 255);
 
   function makeMaterial(c: Vec3): THREE.MeshStandardMaterial {
     return new THREE.MeshStandardMaterial({
-      color: palette(c),
-      metalness: 0.12,
-      roughness: 0.62,
+      color: palette(displayColor(c)),
+      metalness: 0.1,
+      roughness: 0.68,
       side: THREE.DoubleSide,
     });
   }
@@ -143,6 +160,7 @@
       buildLinks(def);
       rebuildCustom(customParts);
       applyState();
+      setView('iso');
       loading = false;
       onloaded?.();
     } catch (err) {
@@ -305,7 +323,8 @@
       const base = mesh.userData.basePosition as THREE.Vector3;
       const ex = mesh.userData.explode as THREE.Vector3;
       mesh.position.set(base.x + ex.x * explode, base.y + ex.y * explode, base.z + ex.z * explode);
-      const visible = visibility[name] !== false && !(cut && name === 'pvc_top_t');
+      const cutaway = cut && (name === 'pvc_top_t' || name === 'leg_clevis');
+      const visible = visibility[name] !== false && !cutaway;
       mesh.visible = visible;
     }
 
@@ -343,35 +362,65 @@
     }
   }
 
-  function pick(event: PointerEvent) {
+  function hitId(clientX: number, clientY: number): string | null {
+    if (!root) return null;
     const rect = canvas.getBoundingClientRect();
-    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObjects(root.children, true);
     for (const hit of hits) {
       let obj: THREE.Object3D | null = hit.object;
       while (obj && !obj.userData.partName && !obj.userData.customId) obj = obj.parent;
-      if (obj) {
-        onselect(obj.userData.partName ?? obj.userData.customId);
-        return;
-      }
+      if (obj) return (obj.userData.partName ?? obj.userData.customId) as string;
     }
-    onselect(null);
+    return null;
   }
 
-  export function setView(view: 'iso' | 'side' | 'front' | 'top') {
-    if (view === 'iso') camera.position.set(260, -360, 260);
-    if (view === 'side') camera.position.set(75, -420, 70);
-    if (view === 'front') camera.position.set(420, 0, 70);
-    if (view === 'top') camera.position.set(75, -120, 480);
+  function labelFor(id: string | null): string {
+    if (!id) return '';
+    return (
+      model.parts.find((p) => p.name === id)?.label ??
+      customParts.find((p) => p.id === id)?.name ??
+      id
+    );
+  }
+
+  function pick(event: PointerEvent) {
+    const id = hitId(event.clientX, event.clientY);
+    onselect(id);
+  }
+
+  function frame(direction?: THREE.Vector3) {
+    if (!root) return;
+    const box = new THREE.Box3().setFromObject(root);
+    if (box.isEmpty()) return;
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
+    const radius = Math.max(size.x, size.y, size.z) * 0.5;
+    const dir =
+      direction ??
+      camera.position.clone().sub(controls.target).normalize();
+    if (dir.lengthSq() < 1e-6) dir.set(1, -1, 0.8).normalize();
+    camera.position.copy(center.clone().add(dir.clone().multiplyScalar(radius * 4.4)));
     camera.up.set(0, 0, 1);
-    controls.target.set(model.center[0], model.center[1], model.center[2]);
+    controls.target.copy(center);
     controls.update();
   }
 
-  function resetView() {
-    setView('iso');
+  export function fitView() {
+    frame();
+  }
+
+  export function setView(view: 'iso' | 'side' | 'front' | 'top') {
+    const dirs: Record<string, [number, number, number]> = {
+      iso: [0.25, -1, 0.5],
+      side: [0, -1, 0.04],
+      front: [1, 0, 0.04],
+      top: [0, -0.2, 1],
+    };
+    const [x, y, z] = dirs[view];
+    frame(new THREE.Vector3(x, y, z).normalize());
   }
 
   export function screenshot(): string {
@@ -439,11 +488,11 @@
     fill.position.set(-250, 200, 180);
     scene.add(fill);
 
-    grid = new THREE.GridHelper(400, 40, 0x2a3a5a, 0x1b2740);
+    grid = new THREE.GridHelper(400, 40, 0x2c333a, 0x22272c);
     grid.rotation.x = Math.PI / 2;
     scene.add(grid);
 
-    selectionBox = new THREE.BoxHelper(new THREE.Object3D(), 0x38bdf8);
+    selectionBox = new THREE.BoxHelper(new THREE.Object3D(), 0xe8590c);
     (selectionBox.material as THREE.LineBasicMaterial).depthTest = false;
     selectionBox.renderOrder = 900;
     selectionBox.visible = false;
@@ -471,20 +520,48 @@
     };
     animate();
 
+    let pressed = false;
     const onDown = (e: PointerEvent) => {
+      pressed = true;
       pointerDown = { x: e.clientX, y: e.clientY };
+      hover = null;
     };
     const onUp = (e: PointerEvent) => {
+      pressed = false;
       if (Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) < 5) pick(e);
+    };
+    const onMove = (e: PointerEvent) => {
+      if (pressed) return;
+      const id = hitId(e.clientX, e.clientY);
+      if (!id) {
+        hover = null;
+        canvas.style.cursor = 'grab';
+        return;
+      }
+      const rect = host.getBoundingClientRect();
+      hover = {
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        label: labelFor(id),
+      };
+      canvas.style.cursor = 'pointer';
+    };
+    const onLeave = () => {
+      hover = null;
+      canvas.style.cursor = 'grab';
     };
     canvas.addEventListener('pointerdown', onDown);
     canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerleave', onLeave);
 
     return () => {
       cancelAnimationFrame(frame);
       resizeObserver.disconnect();
       canvas.removeEventListener('pointerdown', onDown);
       canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerleave', onLeave);
       controls.dispose();
       disposeObject(root);
       renderer.dispose();
@@ -508,8 +585,11 @@
 
 <div class="viewport" bind:this={host}>
   <canvas bind:this={canvas} aria-label="Visor 3D del esqueleto"></canvas>
+  {#if hover}
+    <div class="hover" style="left:{hover.x}px; top:{hover.y}px">{hover.label}</div>
+  {/if}
   {#if loading}
-    <div class="overlay">Cargando STL…</div>
+    <div class="overlay">Cargando mallas…</div>
   {/if}
   {#if error}
     <div class="overlay error">{error}</div>
@@ -522,8 +602,7 @@
     width: 100%;
     height: 100%;
     min-height: 420px;
-    background:
-      radial-gradient(120% 90% at 50% 0%, #1a2742 0%, #0f172a 70%);
+    background: #171a1e;
     overflow: hidden;
   }
   canvas {
@@ -542,13 +621,26 @@
     display: grid;
     place-items: center;
     font-size: 12px;
-    color: #8fa0bb;
-    background: rgba(11, 18, 32, 0.55);
+    color: #a7adb5;
+    background: rgba(23, 26, 30, 0.6);
     pointer-events: none;
   }
   .overlay.error {
-    color: #f87171;
+    color: #f08c8c;
     padding: 24px;
     text-align: center;
+  }
+  .hover {
+    position: absolute;
+    transform: translate(14px, 12px);
+    pointer-events: none;
+    background: #0e1114;
+    border: 1px solid #3a4148;
+    border-radius: 2px;
+    color: #e7eaed;
+    font-size: 11px;
+    padding: 3px 6px;
+    white-space: nowrap;
+    z-index: 5;
   }
 </style>
