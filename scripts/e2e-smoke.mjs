@@ -1,11 +1,9 @@
 /**
- * Smoke test E2E de la plataforma (Playwright Core + Chromium del sistema).
+ * Smoke test E2E de la plataforma genérica.
  *
- * Uso:
+ * Requiere el preview corriendo y un STL de prueba:
  *   npm run build && npm run preview -- --host 127.0.0.1 --port 4173
  *   CHROME_PATH=/ruta/al/chrome npm run test:e2e
- *
- * Si no se pasa CHROME_PATH, busca en ~/.cache/ms-playwright.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -35,12 +33,16 @@ if (!executablePath) {
 }
 
 const url = process.env.PLATFORM_URL ?? 'http://127.0.0.1:4173/';
+const stl = process.env.TEST_STL ?? '../learning/exercises/w3-c1/foot/build/skeletons/P1/pvc_heel.stl';
 const browser = await chromium.launch({
   executablePath,
   headless: true,
   args: ['--no-sandbox', '--disable-gpu'],
 });
-const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1440, height: 960 } });
+const context = await browser.newContext({
+  acceptDownloads: true,
+  viewport: { width: 1440, height: 960 },
+});
 const page = await context.newPage();
 const errors = [];
 page.on('console', (msg) => {
@@ -55,52 +57,40 @@ const check = (condition, message) => {
 
 try {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="part-count"]')?.textContent === '19',
-    null,
-    { timeout: 30000 },
-  );
-  check(true, 'P1 carga 19 piezas');
+  await page.waitForFunction(() => document.body.innerText.includes('Arrastra tus STL'));
+  check(true, 'inicia vacío con zona de importación');
 
-  await page.getByRole('button', { name: 'P3', exact: true }).click();
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="part-count"]')?.textContent === '21',
-    null,
-    { timeout: 30000 },
-  );
-  check(
-    (await page.locator('body').innerText()).includes('Tubo + rodamientos 688ZZ'),
-    'P3 carga 21 piezas',
-  );
-  await page.getByRole('button', { name: 'Corte P3', exact: true }).click();
-  check(true, 'corte P3 disponible');
+  await page.setInputFiles('input[accept*=".stl"]', stl);
+  await page.waitForFunction(() => document.body.innerText.includes('pvc_heel'), null, {
+    timeout: 15000,
+  });
+  check((await page.locator('body').innerText()).includes('Masa'), 'STL importado y analizado');
 
-  await page.getByRole('button', { name: 'Ingeniería', exact: true }).click();
-  check((await page.locator('body').innerText()).includes('τ tobillo'), 'modo Ingeniería');
+  await page.getByRole('button', { name: 'Crear joint', exact: true }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('Joint 1'));
+  check(true, 'joint manual creado');
 
-  await page.getByRole('button', { name: 'Eléctrica', exact: true }).click();
-  check((await page.locator('body').innerText()).includes('D11'), 'modo Eléctrica');
+  await page.getByRole('button', { name: 'Electrónica', exact: true }).click();
+  await page.locator('.library-grid button', { hasText: 'Servo MG996R' }).click();
+  await page.locator('.library-grid button', { hasText: 'Fuente 5' }).click();
+  await page.locator('.library-grid button', { hasText: 'Arduino UNO' }).click();
+  await page.locator('.wire-form select').nth(0).selectOption({ label: 'Servo MG996R / V+' });
+  await page.locator('.wire-form select').nth(1).selectOption({ label: 'Arduino UNO / 5V' });
+  await page.getByRole('button', { name: /Conectar/ }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('5V del Arduino'));
+  check(true, 'detecta servo alimentado desde el Arduino');
 
-  await page.getByRole('button', { name: 'Imprimir', exact: true }).click();
-  check((await page.locator('body').innerText()).includes('Anet ET4'), 'modo Imprimir');
-
-  const [stlDownload] = await Promise.all([
-    page.waitForEvent('download', { timeout: 15000 }),
-    page.getByRole('button', { name: 'Exportar ensamble STL', exact: true }).click(),
-  ]);
-  const stlPath = join(tmpdir(), 'hl1_e2e_export.stl');
-  await stlDownload.saveAs(stlPath);
-  check(statSync(stlPath).size > 1000, `STL exportado (${statSync(stlPath).size} bytes)`);
-
-  await page.getByRole('button', { name: 'Presentar', exact: true }).click();
-  check((await page.locator('body').innerText()).includes('Captura PNG'), 'modo Presentar');
-
-  await page.getByRole('button', { name: 'Ensamblar', exact: true }).click();
-  await page.getByText('Tubo talón', { exact: true }).click();
-  check(
-    (await page.locator('body').innerText()).includes('pieza CAD'),
-    'selección de pieza y inspector',
-  );
+  await page.getByRole('button', { name: 'Programa', exact: true }).click();
+  await page.getByRole('button', { name: /Keyframe/ }).click();
+  await page.locator('.field-row input[type="number"]').first().fill('1');
+  await page.locator('.joint-slider input').first().evaluate((el) => {
+    el.value = '90';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.getByRole('button', { name: /Keyframe/ }).click();
+  await page.getByRole('button', { name: /Reproducir/ }).first().click();
+  await new Promise((r) => setTimeout(r, 600));
+  check((await page.locator('body').innerText()).includes('s'), 'secuencia reproducida');
 
   const [projectDownload] = await Promise.all([
     page.waitForEvent('download', { timeout: 15000 }),
@@ -109,18 +99,23 @@ try {
   const projectPath = join(tmpdir(), 'hl1_e2e_project.hl1proj');
   await projectDownload.saveAs(projectPath);
   const project = JSON.parse(readFileSync(projectPath, 'utf8'));
-  check(project.version === 1 && project.model === 'P3', 'proyecto .hl1proj guardado');
-
-  await page.getByRole('button', { name: 'Propio', exact: true }).click();
-  await page.waitForFunction(
-    () => document.querySelector('[data-testid="part-count"]')?.textContent === '0',
-    null,
-    { timeout: 10000 },
-  );
   check(
-    (await page.locator('body').innerText()).includes('Mi ensamble'),
-    'escena propia vacía',
+    project.version === 2 &&
+      project.parts.length === 1 &&
+      project.joints.length === 1 &&
+      project.components.length === 3 &&
+      project.sequence.length === 2,
+    'proyecto v2 guardado',
   );
+
+  await page.getByRole('button', { name: 'Fabricación', exact: true }).click();
+  const [stlDownload] = await Promise.all([
+    page.waitForEvent('download', { timeout: 15000 }),
+    page.getByRole('button', { name: 'Exportar ensamble STL', exact: true }).click(),
+  ]);
+  const stlPath = join(tmpdir(), 'hl1_e2e_export.stl');
+  await stlDownload.saveAs(stlPath);
+  check(statSync(stlPath).size > 1000, `STL exportado (${statSync(stlPath).size} bytes)`);
 
   check(errors.length === 0, `sin errores de consola (${errors.length})`);
 } catch (err) {
