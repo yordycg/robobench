@@ -8,6 +8,8 @@
 
 Doble clic en [`HL1_platform.html`](HL1_platform.html). Es un solo archivo offline: JS, CSS y fuentes embebidas. No necesita servidor, `npm` ni internet. Se importan los STL desde el disco.
 
+La cabecera tiene **tema claro/oscuro**. El proyecto se **autoguarda** en el navegador (localStorage) y se restaura al volver a abrir; igual conviene guardar el `.hl1proj` para compartirlo.
+
 ## Flujo
 
 ```text

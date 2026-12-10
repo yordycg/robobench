@@ -551,7 +551,7 @@
     width: 100%;
     height: 100%;
     min-height: 420px;
-    background: #171a1e;
+    background: var(--viewport, #171a1e);
     overflow: hidden;
   }
   canvas {
