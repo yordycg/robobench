@@ -81,6 +81,7 @@
   let wireB = $state('');
   let wireNet = $state('sig');
   let newKeyTime = $state(0);
+  let pivotPick = $state<string | null>(null);
 
   let selectedPart = $derived(
     selected?.type === 'part' ? project.parts.find((p) => p.id === selected?.id) ?? null : null,
@@ -140,6 +141,7 @@
 
   function select(selection: Selection) {
     selected = selection;
+    pivotPick = null;
   }
 
   function setMode(next: Mode) {
@@ -277,9 +279,9 @@
       partId,
       parentId: null,
       pivot: [
-        Math.round((part.transform.position[0] + part.metrics.comMm[0]) * 100) / 100,
-        Math.round((part.transform.position[1] + part.metrics.comMm[1]) * 100) / 100,
-        Math.round((part.transform.position[2] + part.metrics.comMm[2]) * 100) / 100,
+        Math.round(part.transform.position[0] * 100) / 100,
+        Math.round(part.transform.position[1] * 100) / 100,
+        Math.round(part.transform.position[2] * 100) / 100,
       ],
       axis: 'y',
       min: -90,
@@ -312,7 +314,22 @@
     });
   }
 
+  function beginPivotPick() {
+    if (!selectedJoint) return;
+    pivotPick = selectedJoint.partId;
+    showStatus('Haz clic en el centro de la bisagra para fijar el pivote');
+  }
+
+  function onPivotPick(point: Vec3) {
+    if (!selectedJoint) return;
+    const rounded = point.map((n) => Math.round(n * 100) / 100) as Vec3;
+    updateJoint(selectedJoint.id, { pivot: rounded });
+    pivotPick = null;
+    showStatus('Pivote actualizado desde el 3D');
+  }
+
   function deleteJoint(id: string) {
+    pivotPick = null;
     project.joints = project.joints.filter((j) => j.id !== id);
     project.sequence = project.sequence.filter((k) => k.jointId !== id);
     pose = Object.fromEntries(Object.entries(pose).filter(([jointId]) => jointId !== id));
@@ -637,11 +654,31 @@
         </div>
         <div class="list">
           {#each filteredParts as part}
+            {@const joint = project.joints.find((j) => j.partId === part.id)}
             <div class="part-row" class:active={selected?.type === 'part' && selected.id === part.id}>
               <button class="part-main" onclick={() => select({ type: 'part', id: part.id })}>
                 <span class="part-label">{part.name}</span>
                 <span class="part-mass">{massG(part).toFixed(1)} g</span>
               </button>
+              {#if joint}
+                <button
+                  class="eye joint-btn existing"
+                  title="Editar joint"
+                  aria-label={`Editar joint de ${part.name}`}
+                  onclick={() => select({ type: 'joint', id: joint.id })}
+                >
+                  <Icon name="cube" size={13} />
+                </button>
+              {:else}
+                <button
+                  class="eye joint-btn"
+                  title="Crear joint"
+                  aria-label={`Crear joint para ${part.name}`}
+                  onclick={() => addJoint(part.id)}
+                >
+                  <Icon name="plus" size={13} />
+                </button>
+              {/if}
               <button
                 class="eye"
                 aria-label={`${part.visible ? 'Ocultar' : 'Mostrar'} ${part.name}`}
@@ -723,7 +760,9 @@
           components={project.components}
           wires={project.wires}
           {selected}
+          {pivotPick}
           onselect={select}
+          onpivot={onPivotPick}
         />
 
         <div class="view-tools">
@@ -767,6 +806,7 @@
           />
         </div>
         <div class="joint-strip">
+          <span class="pose-label">Pose manual</span>
           {#each project.joints as joint}
             <label class="joint-slider">
               <span>{joint.name}</span>
@@ -874,6 +914,12 @@
                 <NumField label={['X', 'Y', 'Z'][i]} value={selectedJoint.pivot[i]} onchange={(v) => setJointVec(selectedJoint.id, i, v)} />
               {/each}
             </div>
+            <button class="ghost small" class:active={pivotPick !== null} onclick={beginPivotPick} title="Haz clic en la bisagra en el visor">
+              <Icon name="cube" size={13} /> Elegir pivote en 3D
+            </button>
+            {#if pivotPick}
+              <p class="note">Modo pivote activo: pon el joint en 0° y haz clic en la bisagra de la pieza en el visor.</p>
+            {/if}
             <div class="data">
               <span>Valor actual</span><b>{(pose[selectedJoint.id] ?? selectedJoint.value).toFixed(0)}°</b>
               <span>Keyframes</span><b>{project.sequence.filter((k) => k.jointId === selectedJoint.id).length}</b>
@@ -1209,6 +1255,8 @@
   .part-mass { font: 10.5px var(--mono); color: var(--muted); }
   .eye { width: 24px; height: 24px; border: 0; border-radius: 2px; padding: 0; justify-content: center; color: var(--muted); }
   .eye:hover { color: var(--ink); background: #e6e9ec; border: 0; }
+  .joint-btn { color: var(--accent-2); }
+  .joint-btn.existing { color: var(--muted); }
   .row-line { width: 100%; height: 26px; border: 0; border-radius: 0; display: flex; justify-content: space-between; gap: 8px; padding: 0 10px; font-size: 11.5px; text-align: left; border-left: 2px solid transparent; }
   .row-line:hover { background: #f0f2f4; }
   .row-line.active { background: var(--accent-soft); border-left-color: var(--accent); }
@@ -1238,6 +1286,7 @@
   .transport .time { font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
   .scrub { flex: 1; accent-color: var(--accent); }
   .joint-strip { display: flex; gap: 14px; overflow-x: auto; align-items: center; min-height: 22px; }
+  .pose-label { font-size: 10px; color: var(--muted); white-space: nowrap; }
   .joint-slider { display: grid; grid-template-columns: auto 90px 30px; gap: 5px; align-items: center; font-size: 10px; color: var(--muted); white-space: nowrap; }
   .joint-slider input { width: 90px; accent-color: var(--accent); }
   .joint-slider b { font: 10px var(--mono); color: var(--ink); text-align: right; }

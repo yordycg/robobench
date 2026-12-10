@@ -15,10 +15,22 @@
     components: Component[];
     wires: Wire[];
     selected: Selection;
+    pivotPick: string | null;
     onselect: (selection: Selection) => void;
+    onpivot: (point: Vec3) => void;
   }
 
-  let { parts, joints, pose, components, wires, selected, onselect }: Props = $props();
+  let {
+    parts,
+    joints,
+    pose,
+    components,
+    wires,
+    selected,
+    pivotPick,
+    onselect,
+    onpivot,
+  }: Props = $props();
 
   let canvas: HTMLCanvasElement;
   let host: HTMLDivElement;
@@ -296,6 +308,26 @@
     return null;
   }
 
+  function hitInfo(clientX: number, clientY: number): { id: string; point: Vec3 } | null {
+    if (!root) return null;
+    const rect = canvas.getBoundingClientRect();
+    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObjects(root.children, true);
+    for (const hit of hits) {
+      let obj: THREE.Object3D | null = hit.object;
+      while (obj && !obj.userData.partId && !obj.userData.componentId) obj = obj.parent;
+      if (obj?.userData.partId) {
+        return {
+          id: obj.userData.partId as string,
+          point: [hit.point.x, hit.point.y, hit.point.z],
+        };
+      }
+    }
+    return null;
+  }
+
   function labelFor(selection: Selection): string {
     if (!selection) return '';
     if (selection.type === 'part') {
@@ -423,16 +455,21 @@
     };
     const onUp = (e: PointerEvent) => {
       pressed = false;
-      if (Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) < 5) {
-        onselect(hitAt(e.clientX, e.clientY));
+      if (Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) >= 5) return;
+      if (pivotPick) {
+        const hit = hitInfo(e.clientX, e.clientY);
+        if (hit && hit.id === pivotPick) onpivot(hit.point);
+        return;
       }
+      onselect(hitAt(e.clientX, e.clientY));
     };
     const onMove = (e: PointerEvent) => {
       if (pressed) return;
+      if (pivotPick) canvas.style.cursor = 'crosshair';
       const hit = hitAt(e.clientX, e.clientY);
       if (!hit) {
         hover = null;
-        canvas.style.cursor = 'grab';
+        if (!pivotPick) canvas.style.cursor = 'grab';
         return;
       }
       const rect = host.getBoundingClientRect();
@@ -441,7 +478,7 @@
         y: e.clientY - rect.top,
         label: labelFor(hit),
       };
-      canvas.style.cursor = 'pointer';
+      if (!pivotPick) canvas.style.cursor = 'pointer';
     };
     const onLeave = () => {
       hover = null;
