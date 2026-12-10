@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Viewport from './lib/Viewport.svelte';
   import NumField from './lib/NumField.svelte';
+  import { loadModels } from './lib/modelsSource';
   import type {
     CustomPart,
     Mode,
@@ -65,14 +66,12 @@
   let customMass = $derived(customParts.reduce((sum, p) => sum + p.mass_g, 0));
   let totalMass = $derived((model?.mass_g ?? 0) + customMass);
 
-  onMount(async () => {
+  onMount(() => {
     try {
-      const res = await fetch(`${import.meta.env.BASE_URL}models/models.json`);
-      if (!res.ok) throw new Error(`models.json: ${res.status}`);
-      payload = (await res.json()) as ModelsPayload;
+      payload = loadModels();
       resetForModel('P1', false);
     } catch (err) {
-      toast = err instanceof Error ? err.message : 'No se pudo cargar models.json';
+      toast = err instanceof Error ? err.message : 'No se pudieron cargar los modelos';
     }
   });
 

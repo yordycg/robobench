@@ -11,6 +11,7 @@ export interface PartDef {
   com_mm: Vec3;
   explode: Vec3;
   file: string;
+  stlBase64?: string;
 }
 
 export interface LinkDef {

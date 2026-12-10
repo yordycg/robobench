@@ -1,4 +1,6 @@
 node_modules/
 dist/
+dist-single/
+src/lib/models-embedded.json
 .vite/
 *.log

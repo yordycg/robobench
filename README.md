@@ -4,6 +4,10 @@
 >
 > **Qué no es:** un CAD paramétrico ni el gemelo digital completo. La geometría final vive en `build123d`/FreeCAD; la plataforma es la interfaz de ensamble y de ingeniería.
 
+## Abrir sin comandos
+
+Doble clic en [`HL1_platform.html`](HL1_platform.html). Es **un solo archivo**: JS, CSS y los 60 STL van embebidos. Funciona bajo `file://`, sin servidor, sin `npm` y sin internet. Los comandos de abajo son solo para desarrollar o regenerar el HTML.
+
 ## Stack
 
 - **Vite + TypeScript + Svelte 5 + Three.js**.
@@ -18,6 +22,7 @@ cd platform
 npm install
 npm run dev          # desarrollo en http://localhost:5173
 npm run build        # build estático en dist/
+npm run build:single # regenera HL1_platform.html (un solo archivo)
 npm run preview      # sirve dist/ en http://localhost:4173
 npm test             # tests de proyecto y modelos
 npm run check        # svelte-check (TypeScript)
@@ -72,14 +77,11 @@ Cargar un proyecto restaura la escena. Los STL importados viajan dentro del JSON
 
 ## Publicar
 
-El build es estático: `dist/index.html` + `dist/assets` + `dist/models`.
+- **Para compartir con una persona:** manda `HL1_platform.html`. Se abre con doble clic y funciona offline.
+- **Para hostear la plataforma completa:** `npm run build` y sube `dist/` a GitHub Pages, Netlify o un servidor del laboratorio. `dist/` usa archivos separados y necesita servidor; no lo abras con `file://`.
+- **Para regenerar el HTML único:** `npm run build:single`.
 
-```bash
-npm run build
-python3 -m http.server 8080 -d dist
-```
-
-No abras `dist/index.html` con `file://`: los módulos ES y `fetch()` de STL fallan sin servidor. Para "todo el mundo", sube `dist/` a GitHub Pages, Netlify o un servidor del laboratorio. Durante el taller el repo es privado; el release público se prepara con `docs/public-release.md`.
+Durante el taller el repo es privado; el release público se prepara con `docs/public-release.md`.
 
 ## Límites de la v1
 
@@ -99,6 +101,7 @@ No abras `dist/index.html` con `file://`: los módulos ES y `fetch()` de STL fal
 
 ```text
 platform/
+  HL1_platform.html    app completa en un archivo (doble clic)
   src/
     App.svelte          UI de tres paneles y modos
     lib/Viewport.svelte escena Three.js, STL, selección, enlaces

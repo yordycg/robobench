@@ -4,9 +4,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "python3 scripts/embed_models.py",
     "dev": "vite",
+    "prebuild": "python3 scripts/embed_models.py",
     "build": "vite build",
+    "build:single": "python3 scripts/embed_models.py && vite build --config vite.config.single.ts && node scripts/copy-single.mjs",
     "preview": "vite preview",
+    "precheck": "python3 scripts/embed_models.py",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest run",
     "test:e2e": "node scripts/e2e-smoke.mjs"
@@ -24,6 +28,7 @@
     "svelte-check": "^4.1.0",
     "typescript": "^5.7.0",
     "vite": "^7.0.0",
+    "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^3.0.0"
   }
 }

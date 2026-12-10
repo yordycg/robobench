@@ -109,11 +109,12 @@
     nextRoot.add(ankle);
 
     try {
-      const base = import.meta.env.BASE_URL;
       const geometries = await Promise.all(
         def.parts.map(async (part) => ({
           part,
-          geometry: await loader.loadAsync(`${base}${part.file}`),
+          geometry: part.stlBase64
+            ? loader.parse(base64ToArrayBuffer(part.stlBase64))
+            : await loader.loadAsync(`${import.meta.env.BASE_URL}${part.file}`),
         })),
       );
       if (token !== modelToken) {
