@@ -3,6 +3,7 @@
   import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
   import WorkbenchViewport from './lib/WorkbenchViewport.svelte';
   import NumField from './lib/NumField.svelte';
+  import TimelinePanel from './lib/TimelinePanel.svelte';
   import Icon from './lib/Icon.svelte';
   import {
     COMPONENT_PRESETS,
@@ -38,6 +39,13 @@
     safeFileName,
     serializeProject,
   } from './lib/project2';
+  import {
+    createHistory,
+    pushHistory,
+    redoHistory,
+    undoHistory,
+    type HistoryState,
+  } from './lib/history';
 
   type Mode = 'model' | 'system' | 'electronics' | 'program' | 'fabrication';
 
@@ -62,30 +70,40 @@
 
   let project = $state<Project>(createProject());
   let selected = $state<Selection>(null);
+  let history = $state<HistoryState>(createHistory(30));
   let mode = $state<Mode>('model');
   let pose = $state<Record<string, number>>({});
   let playing = $state(false);
+  let loop = $state(true);
+  let autoKey = $state(false);
   let time = $state(0);
   let statusMsg = $state('');
+  let toastCanUndo = $state(false);
   let filter = $state('');
   let showHelp = $state(false);
   let dragOver = $state(false);
+  let leftCollapsed = $state(false);
+  let rightCollapsed = $state(false);
+  let timelineCollapsed = $state(false);
   let viewport = $state<WorkbenchViewport>();
   let projectInput: HTMLInputElement;
   let stlInput: HTMLInputElement;
   let raf = 0;
   let playStart = 0;
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastHistoryStamp = 0;
+  let lastHistoryTag = '';
 
   let wireA = $state('');
   let wireB = $state('');
   let wireNet = $state('sig');
-  let newKeyTime = $state(0);
   let pivotPick = $state<string | null>(null);
-  let theme = $state<'light' | 'dark'>('light');
+  let theme = $state<'light' | 'dark'>('dark');
   let booted = $state(false);
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
 
+  let canUndo = $derived(history.past.length > 0);
+  let canRedo = $derived(history.future.length > 0);
   let selectedPart = $derived(
     selected?.type === 'part' ? project.parts.find((p) => p.id === selected?.id) ?? null : null,
   );
@@ -143,7 +161,7 @@
         const restored = parseProject(raw);
         project = restored;
         pose = Object.fromEntries(restored.joints.map((j) => [j.id, j.value]));
-        showStatus('Proyecto restaurado');
+        showStatus('Proyecto restaurado', false);
       }
     } catch {
       /* autosave inválido o sin storage */
@@ -180,25 +198,63 @@
     }
   }
 
-  function showStatus(message: string) {
+  function showStatus(message: string, allowUndo = false) {
     statusMsg = message;
+    toastCanUndo = allowUndo && history.past.length > 0;
     if (statusTimer) clearTimeout(statusTimer);
     statusTimer = setTimeout(() => {
-      if (statusMsg === message) statusMsg = '';
-    }, 2800);
+      if (statusMsg === message) {
+        statusMsg = '';
+        toastCanUndo = false;
+      }
+    }, 3000);
+  }
+
+  function recordUndo(label: string, coalesceKey?: string) {
+    const now = performance.now();
+    if (coalesceKey && coalesceKey === lastHistoryTag && now - lastHistoryStamp < 650) {
+      lastHistoryStamp = now;
+      return;
+    }
+    history = pushHistory(history, { label, project, selected });
+    lastHistoryTag = coalesceKey ?? '';
+    lastHistoryStamp = now;
+  }
+
+  function undo() {
+    const result = undoHistory(history, { label: 'actual', project, selected });
+    if (!result) return;
+    stop();
+    history = result.history;
+    project = result.entry.project;
+    selected = result.entry.selected;
+    pose = Object.fromEntries(project.joints.map((j) => [j.id, j.value]));
+    pivotPick = null;
+    showStatus(`Deshecho: ${result.entry.label}`, false);
+  }
+
+  function redo() {
+    const result = redoHistory(history, { label: 'actual', project, selected });
+    if (!result) return;
+    stop();
+    history = result.history;
+    project = result.entry.project;
+    selected = result.entry.selected;
+    pose = Object.fromEntries(project.joints.map((j) => [j.id, j.value]));
+    pivotPick = null;
+    showStatus(`Rehecho: ${result.entry.label}`, false);
   }
 
   function select(selection: Selection) {
     selected = selection;
     pivotPick = null;
+    if (selection && rightCollapsed) rightCollapsed = false;
   }
 
   function setMode(next: Mode) {
     mode = next;
-  }
-
-  function armPose() {
-    pose = Object.fromEntries(project.joints.map((j) => [j.id, j.value]));
+    if (rightCollapsed) rightCollapsed = false;
+    if (next === 'program' && timelineCollapsed) timelineCollapsed = false;
   }
 
   async function importFiles(files: FileList | File[]) {
@@ -207,6 +263,7 @@
       showStatus('Solo se aceptan archivos .stl');
       return;
     }
+    recordUndo('Importar STL');
     const loader = new STLLoader();
     let imported = 0;
     for (const file of list) {
@@ -235,7 +292,7 @@
     }
     if (imported) {
       mode = 'model';
-      showStatus(`${imported} STL importado${imported === 1 ? '' : 's'}`);
+      showStatus(`${imported} STL importado${imported === 1 ? '' : 's'}`, true);
       requestAnimationFrame(() => viewport?.fitView());
     }
   }
@@ -253,6 +310,7 @@
   }
 
   function updatePart(id: string, patch: Partial<Part>) {
+    recordUndo('Editar pieza', `part:${id}`);
     project.parts = project.parts.map((p) => (p.id === id ? { ...p, ...patch } : p));
   }
 
@@ -262,6 +320,7 @@
     index: number,
     value: number,
   ) {
+    recordUndo('Transformar pieza', `partvec:${id}:${key}`);
     project.parts = project.parts.map((p) => {
       if (p.id !== id) return p;
       const vec = [...p.transform[key]] as Vec3;
@@ -271,6 +330,7 @@
   }
 
   function setPartMaterial(id: string, materialId: string) {
+    recordUndo('Cambiar material');
     const mat = materialById(materialId);
     project.parts = project.parts.map((p) =>
       p.id === id ? { ...p, material: mat.id, density: mat.density } : p,
@@ -278,6 +338,7 @@
   }
 
   function setPartColor(id: string, hex: string) {
+    recordUndo('Cambiar color', `partcolor:${id}`);
     const value = parseInt(hex.replace('#', ''), 16);
     const color: Vec3 = [(value >> 16) & 255, (value >> 8) & 255, value & 255];
     project.parts = project.parts.map((p) => (p.id === id ? { ...p, color } : p));
@@ -302,6 +363,7 @@
   }
 
   function deletePart(id: string) {
+    recordUndo('Eliminar pieza');
     const removedJoints = project.joints.filter((j) => j.partId === id || j.parentId === id);
     const removedIds = new Set(removedJoints.map((j) => j.id));
     project.parts = project.parts.filter((p) => p.id !== id);
@@ -311,7 +373,7 @@
       Object.entries(pose).filter(([jointId]) => !removedIds.has(jointId)),
     );
     if (selected?.type === 'part' && selected.id === id) selected = null;
-    showStatus('Pieza eliminada');
+    showStatus('Pieza eliminada', true);
   }
 
   function addJoint(partId: string) {
@@ -322,6 +384,7 @@
       selected = { type: 'joint', id: existing.id };
       return;
     }
+    recordUndo('Crear joint');
     const joint: Joint = {
       id: newId('joint'),
       name: `Joint ${project.joints.length + 1}`,
@@ -340,7 +403,8 @@
     project.joints = [...project.joints, joint];
     pose = { ...pose, [joint.id]: 0 };
     selected = { type: 'joint', id: joint.id };
-    showStatus('Joint creado; ajusta el pivote y el eje');
+    if (rightCollapsed) rightCollapsed = false;
+    showStatus(`Joint "${joint.name}" creado`, true);
   }
 
   function updateJoint(id: string, patch: Partial<Joint>) {
@@ -351,10 +415,12 @@
         return;
       }
     }
+    recordUndo('Editar joint', `joint:${id}`);
     project.joints = project.joints.map((j) => (j.id === id ? { ...j, ...patch } : j));
   }
 
   function setJointVec(id: string, index: number, value: number) {
+    recordUndo('Ajustar pivote', `jointpiv:${id}`);
     project.joints = project.joints.map((j) => {
       if (j.id !== id) return j;
       const pivot = [...j.pivot] as Vec3;
@@ -372,18 +438,22 @@
   function onPivotPick(point: Vec3) {
     if (!selectedJoint) return;
     const rounded = point.map((n) => Math.round(n * 100) / 100) as Vec3;
-    updateJoint(selectedJoint.id, { pivot: rounded });
+    recordUndo('Pivote desde 3D');
+    project.joints = project.joints.map((j) =>
+      j.id === selectedJoint!.id ? { ...j, pivot: rounded } : j,
+    );
     pivotPick = null;
-    showStatus('Pivote actualizado desde el 3D');
+    showStatus('Pivote actualizado desde el 3D', true);
   }
 
   function deleteJoint(id: string) {
+    recordUndo('Eliminar joint');
     pivotPick = null;
     project.joints = project.joints.filter((j) => j.id !== id);
     project.sequence = project.sequence.filter((k) => k.jointId !== id);
     pose = Object.fromEntries(Object.entries(pose).filter(([jointId]) => jointId !== id));
     if (selected?.type === 'joint' && selected.id === id) selected = null;
-    showStatus('Joint eliminado');
+    showStatus('Joint eliminado', true);
   }
 
   function setJointValue(id: string, value: number) {
@@ -391,9 +461,13 @@
     cancelAnimationFrame(raf);
     project.joints = project.joints.map((j) => (j.id === id ? { ...j, value } : j));
     pose = { ...pose, [id]: value };
+    if (autoKey) {
+      upsertKeyframe(id, time, value, true);
+    }
   }
 
   function addComponent(kind: ComponentKind) {
+    recordUndo('Agregar componente');
     const preset = componentPreset(kind);
     const n = project.components.length;
     const col = n % 3;
@@ -411,17 +485,19 @@
     project.components = [...project.components, component];
     selected = { type: 'component', id: component.id };
     mode = 'electronics';
-    showStatus(`${preset.name} agregado`);
+    showStatus(`${preset.name} agregado`, true);
     requestAnimationFrame(() => viewport?.fitView());
   }
 
   function updateComponent(id: string, patch: Partial<Component>) {
+    recordUndo('Editar componente', `comp:${id}`);
     project.components = project.components.map((c) => (c.id === id ? { ...c, ...patch } : c));
   }
 
-  function setComponentMass(id: string, massG: number) {
+  function setComponentMass(id: string, massGVal: number) {
+    recordUndo('Masa de componente', `compmass:${id}`);
     project.components = project.components.map((c) =>
-      c.id === id ? { ...c, props: { ...c.props, massG } } : c,
+      c.id === id ? { ...c, props: { ...c.props, massG: massGVal } } : c,
     );
   }
 
@@ -431,6 +507,7 @@
     index: number,
     value: number,
   ) {
+    recordUndo('Transformar componente', `compvec:${id}:${key}`);
     project.components = project.components.map((c) => {
       if (c.id !== id) return c;
       const vec = [...c.transform[key]] as Vec3;
@@ -440,10 +517,11 @@
   }
 
   function deleteComponent(id: string) {
+    recordUndo('Eliminar componente');
     project.components = project.components.filter((c) => c.id !== id);
     project.wires = project.wires.filter((w) => !w.a.startsWith(`${id}:`) && !w.b.startsWith(`${id}:`));
     if (selected?.type === 'component' && selected.id === id) selected = null;
-    showStatus('Componente eliminado');
+    showStatus('Componente eliminado', true);
   }
 
   function pinLabel(ref: string): string {
@@ -458,38 +536,69 @@
       showStatus('Elige dos pines distintos');
       return;
     }
+    recordUndo('Conectar cable');
     project.wires = [
       ...project.wires,
       { id: newId('wire'), a: wireA, b: wireB, net: wireNet.trim() || 'sig' },
     ];
     wireA = '';
     wireB = '';
-    showStatus('Cable agregado');
+    showStatus('Cable agregado', true);
   }
 
   function deleteWire(id: string) {
+    recordUndo('Eliminar cable');
     project.wires = project.wires.filter((w) => w.id !== id);
+    showStatus('Cable eliminado', true);
+  }
+
+  function upsertKeyframe(jointId: string, at: number, value: number, silent = false) {
+    const tRounded = Math.round(Math.max(0, at) * 20) / 20;
+    const existing = project.sequence.find(
+      (k) => k.jointId === jointId && Math.abs(k.time - tRounded) < 0.04,
+    );
+    if (existing) {
+      recordUndo('Actualizar keyframe', `kf:${existing.id}`);
+      project.sequence = project.sequence.map((k) =>
+        k.id === existing.id ? { ...k, time: tRounded, value } : k,
+      );
+      if (!silent) showStatus(`Keyframe actualizado @ ${tRounded.toFixed(2)} s`, true);
+    } else {
+      recordUndo('Agregar keyframe', silent ? `autokf:${jointId}:${tRounded}` : undefined);
+      const frame: Keyframe = {
+        id: newId('frame'),
+        time: tRounded,
+        jointId,
+        value,
+      };
+      project.sequence = [...project.sequence, frame];
+      if (!silent) showStatus(`Keyframe @ ${tRounded.toFixed(2)} s`, true);
+    }
   }
 
   function addKeyframe(jointId: string, at = time) {
     const joint = project.joints.find((j) => j.id === jointId);
     if (!joint) return;
-    const frame: Keyframe = {
-      id: newId('frame'),
-      time: Math.round(at * 10) / 10,
-      jointId,
-      value: pose[jointId] ?? joint.value,
-    };
-    project.sequence = [...project.sequence, frame];
-    showStatus('Keyframe agregado');
+    upsertKeyframe(jointId, at, pose[jointId] ?? joint.value, false);
+  }
+
+  function moveKeyframe(id: string, nextTime: number) {
+    recordUndo('Mover keyframe', `kfmove:${id}`);
+    const tRounded = Math.round(Math.max(0, nextTime) * 20) / 20;
+    project.sequence = project.sequence.map((k) => (k.id === id ? { ...k, time: tRounded } : k));
+    time = tRounded;
+    pose = interpolatePose(project.joints, project.sequence, tRounded);
   }
 
   function updateKeyframe(id: string, patch: Partial<Keyframe>) {
+    recordUndo('Editar keyframe', `kfedit:${id}`);
     project.sequence = project.sequence.map((k) => (k.id === id ? { ...k, ...patch } : k));
   }
 
   function deleteKeyframe(id: string) {
+    recordUndo('Eliminar keyframe');
     project.sequence = project.sequence.filter((k) => k.id !== id);
+    showStatus('Keyframe eliminado', true);
   }
 
   function play() {
@@ -498,12 +607,13 @@
       return;
     }
     if (!project.sequence.length) {
-      showStatus('Agrega keyframes en Programa para reproducir');
+      showStatus('Agrega keyframes en el timeline para reproducir');
       return;
     }
     playing = true;
-    time = 0;
-    playStart = performance.now();
+    const startOffset = time >= duration ? 0 : time;
+    time = startOffset;
+    playStart = performance.now() - startOffset * 1000;
     tick();
   }
 
@@ -515,17 +625,29 @@
   function tick() {
     if (!playing) return;
     const now = performance.now();
-    const total = duration + 0.6;
-    const t = ((now - playStart) / 1000) % total;
-    time = Math.min(duration, t);
+    const elapsed = (now - playStart) / 1000;
+    if (elapsed >= duration) {
+      if (loop) {
+        const total = Math.max(0.2, duration) + 0.35;
+        const wrapped = elapsed % total;
+        time = Math.min(duration, wrapped);
+      } else {
+        time = duration;
+        pose = interpolatePose(project.joints, project.sequence, time);
+        stop();
+        return;
+      }
+    } else {
+      time = elapsed;
+    }
     pose = interpolatePose(project.joints, project.sequence, time);
     raf = requestAnimationFrame(tick);
   }
 
   function scrub(value: number) {
     stop();
-    time = value;
-    pose = interpolatePose(project.joints, project.sequence, value);
+    time = Math.max(0, value);
+    pose = interpolatePose(project.joints, project.sequence, time);
   }
 
   function saveProject() {
@@ -539,6 +661,7 @@
     if (!file) return;
     try {
       const loaded = parseProject(await file.text());
+      history = createHistory(30);
       project = loaded;
       pose = Object.fromEntries(loaded.joints.map((j) => [j.id, j.value]));
       selected = null;
@@ -562,6 +685,7 @@
     } catch {
       /* sin storage */
     }
+    history = createHistory(30);
     project = createProject();
     pose = {};
     selected = null;
@@ -614,12 +738,28 @@
   function handleKeys(event: KeyboardEvent) {
     const target = event.target as HTMLElement | null;
     const typing = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+      if (typing) return;
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'y') {
+      if (typing) return;
+      event.preventDefault();
+      redo();
+      return;
+    }
+
     if (typing) {
       if (event.key === 'Escape') target?.blur();
       return;
     }
     if (event.key === 'Escape') {
       if (showHelp) showHelp = false;
+      else if (pivotPick) pivotPick = null;
       else selected = null;
       return;
     }
@@ -655,538 +795,567 @@
 </script>
 
 <div class="app">
-  <header class="topbar">
-    <div class="brand">
+  <!-- Full-Bleed 3D Viewport (L1) -->
+  <main
+    class="stage-full"
+    class:drag-over={dragOver}
+    role="application"
+    aria-label="Mesa de trabajo"
+    ondragover={(e) => { e.preventDefault(); dragOver = true; }}
+    ondragleave={() => (dragOver = false)}
+    ondrop={onDrop}
+  >
+    <WorkbenchViewport
+      bind:this={viewport}
+      parts={project.parts}
+      joints={project.joints}
+      {pose}
+      components={project.components}
+      wires={project.wires}
+      {selected}
+      {pivotPick}
+      onselect={select}
+      onpivot={onPivotPick}
+    />
+
+    {#if isEmpty}
+      <div class="drop">
+        <Icon name="cube" size={30} />
+        <strong>Arrastra tus STL aquí</strong>
+        <p>o importa un archivo para empezar. Se asume milímetros; puedes escalar cada pieza en el inspector.</p>
+        <button class="primary" onclick={() => stlInput.click()}><Icon name="upload" size={14} /> Importar STL</button>
+      </div>
+    {/if}
+  </main>
+
+  <!-- Floating Top Capsules (L1) -->
+  <header class="hud-top">
+    <div class="capsule cap-brand">
+      <span class="dot" aria-hidden="true"></span>
       <span class="monogram">HL1</span>
-      <span class="brand-copy">
-        <strong>Workbench</strong>
-        <small>Ensamble y análisis STL</small>
-      </span>
+      <input
+        class="proj-input"
+        bind:value={project.name}
+        spellcheck="false"
+        aria-label="Nombre del proyecto"
+        title="Nombre del proyecto"
+      />
+      <div class="sep"></div>
+      <button class="ghost small" onclick={undo} disabled={!canUndo} title="Deshacer (Ctrl/Cmd+Z)">
+        ↶
+      </button>
+      <button class="ghost small" onclick={redo} disabled={!canRedo} title="Rehacer (Ctrl/Cmd+Shift+Z)">
+        ↷
+      </button>
     </div>
-    <div class="project-field">
-      <label for="project-name">Proyecto</label>
-      <input id="project-name" bind:value={project.name} spellcheck="false" />
-    </div>
-    <div class="file-actions">
-      <button class="ghost" onclick={toggleTheme} title="Cambiar tema claro/oscuro">
-        <Icon name={theme === 'light' ? 'moon' : 'sun'} size={14} /> {theme === 'light' ? 'Oscuro' : 'Claro'}
+
+    <nav class="capsule cap-modes" aria-label="Modos de trabajo">
+      {#each MODES as [id, label]}
+        <button class="mode-pill" class:active={mode === id} onclick={() => setMode(id)}>{label}</button>
+      {/each}
+    </nav>
+
+    <div class="capsule cap-actions">
+      <button class="ghost small" onclick={() => stlInput.click()} title="Importar STL (Ctrl/Cmd+I)">
+        <Icon name="upload" size={13} /> <span class="lbl">STL</span>
       </button>
-      <button class="ghost" onclick={newProject} title="Nuevo proyecto">
-        <Icon name="plus" size={14} /> Nuevo
+      <button class="ghost small" onclick={() => projectInput.click()} title="Abrir .hl1proj (Ctrl/Cmd+O)">
+        <Icon name="folder" size={13} /> <span class="lbl">Abrir</span>
       </button>
-      <button class="ghost" onclick={() => projectInput.click()} title="Abrir .hl1proj">
-        <Icon name="folder" size={14} /> Abrir
+      <button class="primary small" onclick={saveProject} title="Guardar proyecto (Ctrl/Cmd+S)">
+        <Icon name="save" size={13} /> <span class="lbl">Guardar</span>
       </button>
-      <button class="ghost" onclick={() => stlInput.click()} title="Importar STL (Ctrl/Cmd+I)">
-        <Icon name="upload" size={14} /> Importar STL
+      <button class="ghost small" onclick={newProject} title="Nuevo proyecto">
+        <Icon name="plus" size={13} />
       </button>
-      <button class="primary" onclick={saveProject} title="Guardar proyecto (Ctrl/Cmd+S)">
-        <Icon name="save" size={14} /> Guardar
+      <button class="ghost small" onclick={toggleTheme} title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
+        <Icon name={theme === 'light' ? 'moon' : 'sun'} size={13} />
+      </button>
+      <button class="ghost small" onclick={() => (showHelp = true)} title="Atajos (?)" aria-label="Atajos">
+        <Icon name="help" size={13} />
       </button>
       <input bind:this={projectInput} type="file" accept=".hl1proj,.json,application/json" hidden onchange={loadProject} />
       <input bind:this={stlInput} type="file" accept=".stl,model/stl,application/sla" multiple hidden onchange={onStlInput} />
     </div>
   </header>
 
-  <div class="modebar">
-    <nav class="modes" aria-label="Modos de trabajo">
-      {#each MODES as [id, label]}
-        <button class:active={mode === id} onclick={() => setMode(id)}>{label}</button>
-      {/each}
-    </nav>
-    <div class="summary">
-      <span>{project.parts.length} piezas</span>
-      <span>{project.joints.length} joints</span>
-      <span>{project.components.length} componentes</span>
-    </div>
+  <!-- Centered Compact Viewport Camera Tools -->
+  <div class="view-tools">
+    <button onclick={() => viewport?.setView('iso')}>Iso</button>
+    <button onclick={() => viewport?.setView('side')}>Lateral</button>
+    <button onclick={() => viewport?.setView('front')}>Frontal</button>
+    <button onclick={() => viewport?.setView('top')}>Superior</button>
+    <button onclick={() => viewport?.fitView()} title="Encuadrar (F)"><Icon name="fit" size={12} /></button>
   </div>
 
-  <main class="workspace">
-    <aside class="panel left">
-      <section class="list-section">
-        <div class="section-head">
-          <span>Piezas</span>
-          <b>{project.parts.length}</b>
-          <input class="search" type="search" placeholder="Filtrar" aria-label="Filtrar piezas" bind:value={filter} />
+  <!-- Left Floating Capsule: Parts, Joints, Electronics -->
+  <aside class="hud-left" class:collapsed={leftCollapsed}>
+    {#if leftCollapsed}
+      <button class="collapse-chip" onclick={() => (leftCollapsed = false)} title="Mostrar árbol de escena">
+        ▸ Escena ({project.parts.length})
+      </button>
+    {:else}
+      <div class="capsule panel-card">
+        <div class="card-bar">
+          <span>Escena</span>
+          <span class="mono-meta">{project.parts.length}p · {project.joints.length}j</span>
+          <button class="icon-btn" onclick={() => (leftCollapsed = true)} aria-label="Colapsar escena" title="Colapsar">◂</button>
         </div>
-        <div class="list">
-          {#each filteredParts as part}
-            {@const joint = project.joints.find((j) => j.partId === part.id)}
-            <div class="part-row" class:active={selected?.type === 'part' && selected.id === part.id}>
-              <button class="part-main" onclick={() => select({ type: 'part', id: part.id })}>
-                <span class="part-label">{part.name}</span>
-                <span class="part-mass">{massG(part).toFixed(1)} g</span>
-              </button>
-              {#if joint}
+
+        <div class="panel-scroll">
+          <section class="list-section">
+            <div class="section-head">
+              <span>Piezas</span>
+              <b>{project.parts.length}</b>
+              <input class="search" type="search" placeholder="Filtrar" aria-label="Filtrar piezas" bind:value={filter} />
+            </div>
+            <div class="list">
+              {#each filteredParts as part}
+                {@const joint = project.joints.find((j) => j.partId === part.id)}
+                <div class="part-row" class:active={selected?.type === 'part' && selected.id === part.id}>
+                  <button class="part-main" onclick={() => select({ type: 'part', id: part.id })}>
+                    <span class="part-label">{part.name}</span>
+                    <span class="part-mass">{massG(part).toFixed(1)} g</span>
+                  </button>
+                  {#if joint}
+                    <button
+                      class="eye joint-btn existing"
+                      title="Editar joint"
+                      aria-label={`Editar joint de ${part.name}`}
+                      onclick={() => select({ type: 'joint', id: joint.id })}
+                    >
+                      <Icon name="cube" size={13} />
+                    </button>
+                  {:else}
+                    <button
+                      class="eye joint-btn"
+                      title="Crear joint"
+                      aria-label={`Crear joint para ${part.name}`}
+                      onclick={() => addJoint(part.id)}
+                    >
+                      <Icon name="plus" size={13} />
+                    </button>
+                  {/if}
+                  <button
+                    class="eye"
+                    aria-label={`${part.visible ? 'Ocultar' : 'Mostrar'} ${part.name}`}
+                    aria-pressed={part.visible}
+                    onclick={() => updatePart(part.id, { visible: !part.visible })}
+                  >
+                    <Icon name={part.visible ? 'eye' : 'eye-off'} size={14} />
+                  </button>
+                </div>
+              {/each}
+              {#if !project.parts.length}
+                <button class="add-line" onclick={() => stlInput.click()}><Icon name="upload" size={13} /> Importar STL</button>
+              {:else if !filteredParts.length}
+                <p class="empty-line">Sin coincidencias.</p>
+              {/if}
+            </div>
+          </section>
+
+          <section class="list-section">
+            <div class="section-head"><span>Joints</span><b>{project.joints.length}</b></div>
+            <div class="list">
+              {#each project.joints as joint}
                 <button
-                  class="eye joint-btn existing"
-                  title="Editar joint"
-                  aria-label={`Editar joint de ${part.name}`}
+                  class="row-line"
+                  class:active={selected?.type === 'joint' && selected.id === joint.id}
                   onclick={() => select({ type: 'joint', id: joint.id })}
                 >
-                  <Icon name="cube" size={13} />
+                  <span>{joint.name}</span>
+                  <span class="mono-deg">{(pose[joint.id] ?? joint.value).toFixed(0)}°</span>
                 </button>
-              {:else}
-                <button
-                  class="eye joint-btn"
-                  title="Crear joint"
-                  aria-label={`Crear joint para ${part.name}`}
-                  onclick={() => addJoint(part.id)}
-                >
-                  <Icon name="plus" size={13} />
-                </button>
+              {/each}
+              {#if !project.joints.length}
+                <p class="empty-line">Selecciona una pieza y pulsa +.</p>
               {/if}
-              <button
-                class="eye"
-                aria-label={`${part.visible ? 'Ocultar' : 'Mostrar'} ${part.name}`}
-                aria-pressed={part.visible}
-                onclick={() => updatePart(part.id, { visible: !part.visible })}
-              >
-                <Icon name={part.visible ? 'eye' : 'eye-off'} size={15} />
-              </button>
             </div>
-          {/each}
-          {#if !project.parts.length}
-            <button class="add-line" onclick={() => stlInput.click()}><Icon name="upload" size={13} /> Importar STL</button>
-          {:else if !filteredParts.length}
-            <p class="empty-line">Sin coincidencias.</p>
-          {/if}
-        </div>
-      </section>
+          </section>
 
-      <section class="list-section">
-        <div class="section-head"><span>Joints</span><b>{project.joints.length}</b></div>
-        <div class="list">
-          {#each project.joints as joint}
-            <button
-              class="row-line"
-              class:active={selected?.type === 'joint' && selected.id === joint.id}
-              onclick={() => select({ type: 'joint', id: joint.id })}
-            >
-              <span>{joint.name}</span>
-              <span class="mono">{project.parts.find((p) => p.id === joint.partId)?.name ?? '—'}</span>
-            </button>
-          {/each}
-          {#if !project.joints.length}
-            <p class="empty-line">Selecciona una pieza y crea un joint.</p>
-          {/if}
-        </div>
-      </section>
-
-      <section class="list-section">
-        <div class="section-head"><span>Electrónica</span><b>{project.components.length}</b></div>
-        <div class="list">
-          {#each project.components as component}
-            <div class="part-row" class:active={selected?.type === 'component' && selected.id === component.id}>
-              <button class="part-main" onclick={() => select({ type: 'component', id: component.id })}>
-                <span class="part-label">{component.name}</span>
-                <span class="part-mass">{component.kind.replace('_', ' ')}</span>
-              </button>
-              <button
-                class="eye"
-                aria-label={`${component.visible ? 'Ocultar' : 'Mostrar'} ${component.name}`}
-                aria-pressed={component.visible}
-                onclick={() => updateComponent(component.id, { visible: !component.visible })}
-              >
-                <Icon name={component.visible ? 'eye' : 'eye-off'} size={15} />
-              </button>
-            </div>
-          {/each}
-          {#if !project.components.length}
-            <button class="add-line" onclick={() => setMode('electronics')}><Icon name="plus" size={13} /> Agregar componente</button>
-          {/if}
-        </div>
-      </section>
-    </aside>
-
-    <section
-      class="stage"
-      class:drag-over={dragOver}
-      role="application"
-      aria-label="Mesa de trabajo"
-      ondragover={(e) => { e.preventDefault(); dragOver = true; }}
-      ondragleave={() => (dragOver = false)}
-      ondrop={onDrop}
-    >
-      <div class="stage-view">
-        <WorkbenchViewport
-          bind:this={viewport}
-          parts={project.parts}
-          joints={project.joints}
-          {pose}
-          components={project.components}
-          wires={project.wires}
-          {selected}
-          {pivotPick}
-          onselect={select}
-          onpivot={onPivotPick}
-        />
-
-        <div class="view-tools">
-          <button onclick={() => viewport?.setView('iso')}>Iso</button>
-          <button onclick={() => viewport?.setView('side')}>Lateral</button>
-          <button onclick={() => viewport?.setView('front')}>Frontal</button>
-          <button onclick={() => viewport?.setView('top')}>Superior</button>
-          <button onclick={() => viewport?.fitView()} title="Encuadrar (F)"><Icon name="fit" size={13} /></button>
-        </div>
-
-        <div class="stage-meta">
-          <span>mm</span><span>Z arriba</span>
-          <span>{project.parts.length ? `${project.parts.length} ${project.parts.length === 1 ? 'malla' : 'mallas'}` : 'sin geometría'}</span>
-        </div>
-
-        {#if isEmpty}
-          <div class="drop">
-            <Icon name="cube" size={30} />
-            <strong>Arrastra tus STL aquí</strong>
-            <p>o importa un archivo para empezar. Se asume milímetros; puedes escalar cada pieza en el inspector.</p>
-            <button class="primary" onclick={() => stlInput.click()}><Icon name="upload" size={14} /> Importar STL</button>
-          </div>
-        {/if}
-      </div>
-
-      <div class="timeline">
-        <div class="transport">
-          <button class="primary" onclick={() => (playing ? stop() : play())} disabled={!project.joints.length}>
-            <Icon name={playing ? 'pause' : 'play'} size={13} /> {playing ? 'Detener' : 'Reproducir'}
-          </button>
-          <span class="time">{time.toFixed(2)} / {duration.toFixed(2)} s</span>
-          <input
-            class="scrub"
-            type="range"
-            min="0"
-            max={duration}
-            step="0.02"
-            value={time}
-            oninput={(e) => scrub(+e.currentTarget.value)}
-            aria-label="Línea de tiempo"
-          />
-        </div>
-        <div class="joint-strip">
-          <span class="pose-label">Pose manual</span>
-          {#each project.joints as joint}
-            <label class="joint-slider">
-              <span>{joint.name}</span>
-              <input
-                type="range"
-                min={joint.min}
-                max={joint.max}
-                step="1"
-                value={pose[joint.id] ?? joint.value}
-                oninput={(e) => setJointValue(joint.id, +e.currentTarget.value)}
-              />
-              <b>{(pose[joint.id] ?? joint.value).toFixed(0)}°</b>
-            </label>
-          {/each}
-          {#if !project.joints.length}
-            <span class="muted">Sin joints: selecciona una pieza y crea uno.</span>
-          {/if}
-        </div>
-      </div>
-    </section>
-
-    <aside class="panel right">
-      {#if mode === 'model'}
-        {#if selectedPart}
-          <div class="section">
-            <div class="panel-head"><span class="panel-title">Pieza</span><span class="kind">{selectedPart.metrics.triangles.toLocaleString('es')} tri</span></div>
-            <input class="name-input" value={selectedPart.name} oninput={(e) => updatePart(selectedPart.id, { name: e.currentTarget.value })} aria-label="Nombre de la pieza" />
-            <div class="field-row">
-              <label>Material
-                <select value={selectedPart.material} onchange={(e) => setPartMaterial(selectedPart.id, e.currentTarget.value)}>
-                  {#each MATERIALS as mat}<option value={mat.id}>{mat.name}</option>{/each}
-                </select>
-              </label>
-              <label>Densidad
-                <input type="number" step="0.01" value={selectedPart.density} oninput={(e) => updatePart(selectedPart.id, { density: +e.currentTarget.value })} />
-              </label>
-              <label>Color
-                <input type="color" value={`#${selectedPart.color.map((n) => n.toString(16).padStart(2, '0')).join('')}`} oninput={(e) => setPartColor(selectedPart.id, e.currentTarget.value)} />
-              </label>
-            </div>
-
-            <div class="subhead">Transformación <em>posición mm</em></div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['X', 'Y', 'Z'][i]} value={selectedPart.transform.position[i]} onchange={(v) => setPartVec(selectedPart.id, 'position', i, v)} />
-              {/each}
-            </div>
-            <div class="subhead">Rotación <em>°</em></div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['X', 'Y', 'Z'][i]} value={selectedPart.transform.rotation[i]} onchange={(v) => setPartVec(selectedPart.id, 'rotation', i, v)} />
-              {/each}
-            </div>
-            <div class="subhead">Escala</div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['X', 'Y', 'Z'][i]} value={selectedPart.transform.scale[i]} step={0.1} onchange={(v) => setPartVec(selectedPart.id, 'scale', i, v)} />
-              {/each}
-            </div>
-
-            <div class="data">
-              <span>Masa</span><b>{massG(selectedPart).toFixed(2)} g</b>
-              <span>Volumen</span><b>{(selectedPart.metrics.volumeMm3 / 1000).toFixed(2)} cm³</b>
-              <span>Área</span><b>{(selectedPart.metrics.areaMm2 / 100).toFixed(1)} cm²</b>
-              <span>Envolvente</span><b>{bboxSize(selectedPart).map((n) => n.toFixed(1)).join(' × ')} mm</b>
-              <span>CoM</span><b>{selectedPart.metrics.comMm.map((n) => n.toFixed(1)).join(' / ')} mm</b>
-              <span>Cerrada</span><b>{selectedPart.metrics.closed === null ? 'sin verificar' : selectedPart.metrics.closed ? 'sí' : 'no'}</b>
-            </div>
-            {#if selectedPart.metrics.closed === false}
-              <p class="note">La malla tiene bordes abiertos; el volumen y la masa son aproximados.</p>
-            {/if}
-
-            <div class="row-actions">
-              {#if jointOfPart}
-                <button class="ghost small" onclick={openSelectedJoint}><Icon name="cube" size={13} /> Editar joint</button>
-              {:else}
-                <button class="ghost small" onclick={createJointForSelected}><Icon name="plus" size={13} /> Crear joint</button>
-              {/if}
-              <button class="danger small" onclick={deleteSelectedPart}><Icon name="trash" size={13} /> Eliminar</button>
-            </div>
-          </div>
-        {:else if selectedJoint}
-          <div class="section">
-            <div class="panel-head"><span class="panel-title">Joint</span><span class="kind">revoluta</span></div>
-            <input class="name-input" value={selectedJoint.name} oninput={(e) => updateJoint(selectedJoint.id, { name: e.currentTarget.value })} aria-label="Nombre del joint" />
-            <p class="muted">Pieza: {project.parts.find((p) => p.id === selectedJoint.partId)?.name ?? '—'}</p>
-            <label class="field">Padre
-              <select value={selectedJoint.parentId ?? ''} onchange={(e) => updateJoint(selectedJoint.id, { parentId: e.currentTarget.value || null })}>
-                <option value="">Mundo</option>
-                {#each parentOptions as part}<option value={part.id}>{part.name}</option>{/each}
-              </select>
-            </label>
-            <div class="field-row">
-              <label>Eje
-                <select value={selectedJoint.axis} onchange={(e) => setJointAxis(selectedJoint.id, e.currentTarget.value)}>
-                  <option value="x">X</option><option value="y">Y</option><option value="z">Z</option>
-                </select>
-              </label>
-              <label>Mín <input type="number" value={selectedJoint.min} oninput={(e) => updateJoint(selectedJoint.id, { min: +e.currentTarget.value })} /></label>
-              <label>Máx <input type="number" value={selectedJoint.max} oninput={(e) => updateJoint(selectedJoint.id, { max: +e.currentTarget.value })} /></label>
-            </div>
-            <div class="subhead">Pivote <em>mundo, reposo</em></div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['X', 'Y', 'Z'][i]} value={selectedJoint.pivot[i]} onchange={(v) => setJointVec(selectedJoint.id, i, v)} />
-              {/each}
-            </div>
-            <button class="ghost small" class:active={pivotPick !== null} onclick={beginPivotPick} title="Haz clic en la bisagra en el visor">
-              <Icon name="cube" size={13} /> Elegir pivote en 3D
-            </button>
-            {#if pivotPick}
-              <p class="note">Modo pivote activo: pon el joint en 0° y haz clic en la bisagra de la pieza en el visor.</p>
-            {/if}
-            <div class="data">
-              <span>Valor actual</span><b>{(pose[selectedJoint.id] ?? selectedJoint.value).toFixed(0)}°</b>
-              <span>Keyframes</span><b>{project.sequence.filter((k) => k.jointId === selectedJoint.id).length}</b>
-            </div>
-            <p class="note">El pivote se define en coordenadas del mundo en reposo. Si mueves la pieza después, ajusta el pivote.</p>
-            <button class="danger small" onclick={() => deleteJoint(selectedJoint.id)}><Icon name="trash" size={13} /> Eliminar joint</button>
-          </div>
-        {:else if selectedComponent}
-          <div class="section">
-            <div class="panel-head"><span class="panel-title">Componente</span><span class="kind">{selectedComponent.kind.replace('_', ' ')}</span></div>
-            <input class="name-input" value={selectedComponent.name} oninput={(e) => updateComponent(selectedComponent.id, { name: e.currentTarget.value })} aria-label="Nombre del componente" />
-            <div class="subhead">Transformación</div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['X', 'Y', 'Z'][i]} value={selectedComponent.transform.position[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'position', i, v)} />
-              {/each}
-            </div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['RX', 'RY', 'RZ'][i]} value={selectedComponent.transform.rotation[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'rotation', i, v)} />
-              {/each}
-            </div>
-            <div class="field-row">
-              <label>Masa <input type="number" step="1" value={selectedComponent.props.massG ?? 0} oninput={(e) => setComponentMass(selectedComponent.id, +e.currentTarget.value)} /> g</label>
-            </div>
-            <div class="row-actions">
-              <button class="danger small" onclick={() => deleteComponent(selectedComponent.id)}><Icon name="trash" size={13} /> Eliminar</button>
-            </div>
-          </div>
-        {:else}
-          <div class="section">
-            <div class="panel-head"><span class="panel-title">Inspector</span><span class="kind">sin selección</span></div>
-            <p class="empty-lede">Importa un STL o selecciona una pieza.</p>
-            <ol class="steps">
-              <li>Importa una malla.</li>
-              <li>Revisa escala, material y masa.</li>
-              <li>Crea un joint si la pieza se mueve.</li>
-            </ol>
-            <div class="data">
-              <span>Piezas</span><b>{project.parts.length}</b>
-              <span>Joints</span><b>{project.joints.length}</b>
-              <span>Componentes</span><b>{project.components.length}</b>
-              <span>Masa total</span><b>{totalMass.toFixed(1)} g</b>
-            </div>
-          </div>
-        {/if}
-      {:else if mode === 'system'}
-        <div class="section">
-          <div class="panel-head"><span class="panel-title">Sistema</span><span class="kind">en vivo</span></div>
-          <p class="muted">Una sola vista: mecánica, electrónica y señales. Usa Reproducir en la barra inferior.</p>
-          <div class="data">
-            <span>Piezas</span><b>{project.parts.length}</b>
-            <span>Joints</span><b>{project.joints.length}</b>
-            <span>Componentes</span><b>{project.components.length}</b>
-            <span>Cables</span><b>{project.wires.length}</b>
-            <span>Masa</span><b>{totalMass.toFixed(1)} g</b>
-          </div>
-          {#if project.joints.length}
-            <div class="subhead">Ángulos</div>
-            <div class="live-list">
-              {#each project.joints as joint}
-                <div><span>{joint.name}</span><b>{(pose[joint.id] ?? joint.value).toFixed(0)}°</b></div>
-              {/each}
-            </div>
-          {/if}
-          {#if checks.length}
-            <div class="subhead">Chequeos</div>
-            {#each checks as check}
-              <p class:error={check.level === 'error'} class:warning={check.level === 'warning'} class="check">{check.message}</p>
-            {/each}
-          {/if}
-        </div>
-      {:else if mode === 'electronics'}
-        {#if selectedComponent}
-          <div class="section">
-            <div class="panel-head"><span class="panel-title">Componente</span><span class="kind">{selectedComponent.kind.replace('_', ' ')}</span></div>
-            <input class="name-input" value={selectedComponent.name} oninput={(e) => updateComponent(selectedComponent.id, { name: e.currentTarget.value })} aria-label="Nombre del componente" />
-            <div class="subhead">Posición <em>mm</em></div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['X', 'Y', 'Z'][i]} value={selectedComponent.transform.position[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'position', i, v)} />
-              {/each}
-            </div>
-            <div class="subhead">Rotación <em>°</em></div>
-            <div class="vec">
-              {#each [0, 1, 2] as i}
-                <NumField label={['RX', 'RY', 'RZ'][i]} value={selectedComponent.transform.rotation[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'rotation', i, v)} />
-              {/each}
-            </div>
-            <div class="field-row">
-              <label>Masa <input type="number" step="1" value={selectedComponent.props.massG ?? 0} oninput={(e) => setComponentMass(selectedComponent.id, +e.currentTarget.value)} /> g</label>
-            </div>
-            <button class="danger small" onclick={() => deleteComponent(selectedComponent.id)}><Icon name="trash" size={13} /> Eliminar</button>
-          </div>
-        {/if}
-        <div class="section">
-          <div class="panel-head"><span class="panel-title">Electrónica</span><span class="kind">{project.components.length} componentes</span></div>
-          <div class="library-grid">
-            {#each COMPONENT_KINDS as kind}
-              <button onclick={() => addComponent(kind)}><Icon name="plus" size={13} /> {COMPONENT_PRESETS[kind].name}</button>
-            {/each}
-          </div>
-          <p class="note">Los componentes son envolventes 3D con pines. La electrónica se modela a nivel de componente y red, no de PCB.</p>
-        </div>
-        <div class="section">
-          <div class="panel-head"><span class="panel-title">Cables</span><span class="kind">{project.wires.length}</span></div>
-          <div class="wire-form">
-            <select bind:value={wireA} aria-label="Pin A"><option value="">Pin A</option>{#each allPins as pin}<option value={pin.id}>{pin.label}</option>{/each}</select>
-            <select bind:value={wireB} aria-label="Pin B"><option value="">Pin B</option>{#each allPins as pin}<option value={pin.id}>{pin.label}</option>{/each}</select>
-            <input bind:value={wireNet} placeholder="net" aria-label="Nombre de la red" />
-            <button class="primary" onclick={addWire}><Icon name="plus" size={13} /> Conectar</button>
-          </div>
-          <div class="wire-list">
-            {#each project.wires as wire}
-              <div class="wire-row">
-                <span>{pinLabel(wire.a)} → {pinLabel(wire.b)}</span>
-                <span class="mono">{wire.net}</span>
-                <button class="eye" onclick={() => deleteWire(wire.id)} aria-label="Eliminar cable"><Icon name="trash" size={13} /></button>
-              </div>
-            {/each}
-          </div>
-        </div>
-        <div class="section">
-          <div class="panel-head"><span class="panel-title">Chequeos</span><span class="kind">{checks.length}</span></div>
-          {#if !checks.length}
-            <p class="muted">Sin advertencias de alimentación.</p>
-          {:else}
-            {#each checks as check}
-              <p class:error={check.level === 'error'} class:warning={check.level === 'warning'} class="check">{check.message}</p>
-            {/each}
-          {/if}
-        </div>
-      {:else if mode === 'program'}
-        <div class="section">
-          <div class="panel-head"><span class="panel-title">Programa</span><span class="kind">secuencia</span></div>
-          <p class="muted">Los keyframes mueven los joints. No ejecuta Arduino: es una simulación de comportamiento. Para firmware real, Wokwi/AVR8js es la v2.</p>
-          <div class="field-row">
-            <label>Tiempo <input type="number" step="0.1" min="0" bind:value={newKeyTime} /></label>
-            <button class="ghost small" onclick={() => project.joints[0] && addKeyframe(project.joints[0].id, newKeyTime)} disabled={!project.joints.length}>
-              <Icon name="plus" size={13} /> Keyframe
-            </button>
-            <button class="ghost small" onclick={() => (playing ? stop() : play())} disabled={!project.joints.length}>
-              <Icon name={playing ? 'pause' : 'play'} size={13} /> {playing ? 'Detener' : 'Reproducir'}
-            </button>
-          </div>
-          <p class="note">El keyframe se agrega en el tiempo indicado con el ángulo actual. Edita la tabla para cambiar joint o valor.</p>
-          <table class="keyframes">
-            <thead><tr><th>t (s)</th><th>Joint</th><th>Valor</th><th></th></tr></thead>
-            <tbody>
-              {#each project.sequence as frame}
-                <tr>
-                  <td><input type="number" step="0.1" value={frame.time} oninput={(e) => updateKeyframe(frame.id, { time: +e.currentTarget.value })} /></td>
-                  <td>
-                    <select value={frame.jointId} onchange={(e) => updateKeyframe(frame.id, { jointId: e.currentTarget.value })}>
-                      {#each project.joints as joint}<option value={joint.id}>{joint.name}</option>{/each}
-                    </select>
-                  </td>
-                  <td><input type="number" value={frame.value} oninput={(e) => updateKeyframe(frame.id, { value: +e.currentTarget.value })} /></td>
-                  <td><button class="eye" onclick={() => deleteKeyframe(frame.id)} aria-label="Eliminar keyframe"><Icon name="trash" size={13} /></button></td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-          {#if !project.sequence.length}<p class="empty-line">Sin keyframes. Agrega uno con el botón de arriba.</p>{/if}
-        </div>
-      {:else}
-        <div class="section">
-          <div class="panel-head"><span class="panel-title">Fabricación</span><span class="kind">BOM</span></div>
-          <table class="bom">
-            <thead><tr><th>Elemento</th><th>Tipo</th><th class="num">Masa</th></tr></thead>
-            <tbody>
-              {#each project.parts as part}
-                <tr><td>{part.name}</td><td>{materialById(part.material).name}</td><td class="num">{massG(part).toFixed(1)} g</td></tr>
-              {/each}
+          <section class="list-section">
+            <div class="section-head"><span>Electrónica</span><b>{project.components.length}</b></div>
+            <div class="list">
               {#each project.components as component}
-                <tr><td>{component.name}</td><td>componente</td><td class="num">{(component.props.massG ?? 0).toFixed(1)} g</td></tr>
+                <div class="part-row" class:active={selected?.type === 'component' && selected.id === component.id}>
+                  <button class="part-main" onclick={() => select({ type: 'component', id: component.id })}>
+                    <span class="part-label">{component.name}</span>
+                    <span class="part-mass">{component.kind.replace('_', ' ')}</span>
+                  </button>
+                  <button
+                    class="eye"
+                    aria-label={`${component.visible ? 'Ocultar' : 'Mostrar'} ${component.name}`}
+                    aria-pressed={component.visible}
+                    onclick={() => updateComponent(component.id, { visible: !component.visible })}
+                  >
+                    <Icon name={component.visible ? 'eye' : 'eye-off'} size={14} />
+                  </button>
+                </div>
               {/each}
-            </tbody>
-          </table>
-          <div class="data">
-            <span>Masa total</span><b>{totalMass.toFixed(1)} g</b>
-            <span>Piezas</span><b>{project.parts.length}</b>
-            <span>Componentes</span><b>{project.components.length}</b>
-          </div>
-          <div class="stack">
-            <button class="primary" onclick={exportBom}><Icon name="save" size={13} /> Exportar BOM CSV</button>
-            <button class="ghost" onclick={() => exportStl('assembly')} disabled={!project.parts.length}><Icon name="save" size={13} /> Exportar ensamble STL</button>
-            <button class="ghost" onclick={() => exportStl('selected')} disabled={selected?.type !== 'part'}><Icon name="save" size={13} /> Exportar pieza STL</button>
-            <button class="ghost" onclick={screenshot}><Icon name="save" size={13} /> Captura PNG</button>
-          </div>
-          <p class="note">Anet ET4 / Cura / capa 0,2 mm / 3 paredes / 25 % relleno. La plataforma exporta STL; el G-code se genera en Cura. Las masas de componentes son estimadas: edítalas en el inspector si tienes datasheet.</p>
+              {#if !project.components.length}
+                <button class="add-line" onclick={() => setMode('electronics')}><Icon name="plus" size={13} /> Agregar componente</button>
+              {/if}
+            </div>
+          </section>
         </div>
-      {/if}
-
-      <div class="section project-section">
-        <div class="panel-head"><span class="panel-title">Proyecto</span><span class="kind">.hl1proj</span></div>
-        <label class="field">Autor <input bind:value={project.author} placeholder="tu nombre" /></label>
-        <label class="field">Notas <textarea bind:value={project.notes} rows="2"></textarea></label>
       </div>
-    </aside>
-  </main>
+    {/if}
+  </aside>
 
-  <footer class="statusbar">
-    <span>mm</span>
-    <span>Z arriba</span>
-    <span class="status-message">{statusMsg || (selectedPart?.name ?? selectedJoint?.name ?? selectedComponent?.name ?? 'Sin selección')}</span>
-    <span class="status-right">{totalMass.toFixed(1)} g</span>
-    <span class="status-right">{errorCount} {errorCount === 1 ? 'error' : 'errores'}</span>
-    <button class="help" onclick={() => (showHelp = true)} title="Atajos (?)"><Icon name="help" size={13} /> Atajos</button>
-  </footer>
+  <!-- Right Floating Capsule: Contextual Inspector -->
+  <aside class="hud-right" class:collapsed={rightCollapsed}>
+    {#if rightCollapsed}
+      <button class="collapse-chip" onclick={() => (rightCollapsed = false)} title="Mostrar inspector">
+        ◂ Inspector
+      </button>
+    {:else}
+      <div class="capsule panel-card">
+        <div class="card-bar">
+          <span>Inspector</span>
+          <span class="mono-meta">hist:{history.past.length}</span>
+          <button class="icon-btn" onclick={() => (rightCollapsed = true)} aria-label="Colapsar inspector" title="Colapsar">▸</button>
+        </div>
+
+        <div class="panel-scroll">
+          {#if mode === 'model'}
+            {#if selectedPart}
+              <div class="section">
+                <div class="panel-head"><span class="panel-title">Pieza</span><span class="kind">{selectedPart.metrics.triangles.toLocaleString('es')} tri</span></div>
+                <input class="name-input" value={selectedPart.name} oninput={(e) => updatePart(selectedPart.id, { name: e.currentTarget.value })} aria-label="Nombre de la pieza" />
+                <div class="field-row">
+                  <label>Material
+                    <select value={selectedPart.material} onchange={(e) => setPartMaterial(selectedPart.id, e.currentTarget.value)}>
+                      {#each MATERIALS as mat}<option value={mat.id}>{mat.name}</option>{/each}
+                    </select>
+                  </label>
+                  <label>Densidad
+                    <input type="number" step="0.01" value={selectedPart.density} oninput={(e) => updatePart(selectedPart.id, { density: +e.currentTarget.value })} />
+                  </label>
+                  <label>Color
+                    <input type="color" value={`#${selectedPart.color.map((n) => n.toString(16).padStart(2, '0')).join('')}`} oninput={(e) => setPartColor(selectedPart.id, e.currentTarget.value)} />
+                  </label>
+                </div>
+
+                <div class="subhead">Transformación <em>posición mm</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['X', 'Y', 'Z'][i]} value={selectedPart.transform.position[i]} onchange={(v) => setPartVec(selectedPart.id, 'position', i, v)} />
+                  {/each}
+                </div>
+                <div class="subhead">Rotación <em>°</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['X', 'Y', 'Z'][i]} value={selectedPart.transform.rotation[i]} onchange={(v) => setPartVec(selectedPart.id, 'rotation', i, v)} />
+                  {/each}
+                </div>
+                <div class="subhead">Escala</div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['X', 'Y', 'Z'][i]} value={selectedPart.transform.scale[i]} step={0.1} onchange={(v) => setPartVec(selectedPart.id, 'scale', i, v)} />
+                  {/each}
+                </div>
+
+                <div class="data">
+                  <span>Masa</span><b>{massG(selectedPart).toFixed(2)} g</b>
+                  <span>Volumen</span><b>{(selectedPart.metrics.volumeMm3 / 1000).toFixed(2)} cm³</b>
+                  <span>Área</span><b>{(selectedPart.metrics.areaMm2 / 100).toFixed(1)} cm²</b>
+                  <span>Envolvente</span><b>{bboxSize(selectedPart).map((n) => n.toFixed(1)).join(' × ')} mm</b>
+                  <span>CoM</span><b>{selectedPart.metrics.comMm.map((n) => n.toFixed(1)).join(' / ')} mm</b>
+                  <span>Cerrada</span><b>{selectedPart.metrics.closed === null ? 'sin verificar' : selectedPart.metrics.closed ? 'sí' : 'no'}</b>
+                </div>
+                {#if selectedPart.metrics.closed === false}
+                  <p class="note">La malla tiene bordes abiertos; el volumen y la masa son aproximados.</p>
+                {/if}
+
+                <div class="row-actions">
+                  {#if jointOfPart}
+                    <button class="ghost small" onclick={openSelectedJoint}><Icon name="cube" size={13} /> Editar joint</button>
+                  {:else}
+                    <button class="primary small" onclick={createJointForSelected}><Icon name="plus" size={13} /> Crear joint</button>
+                  {/if}
+                  <button class="danger small" onclick={deleteSelectedPart}><Icon name="trash" size={13} /> Eliminar</button>
+                </div>
+              </div>
+            {:else if selectedJoint}
+              <div class="section">
+                <div class="panel-head"><span class="panel-title">Joint</span><span class="kind">revoluta</span></div>
+                <input class="name-input" value={selectedJoint.name} oninput={(e) => updateJoint(selectedJoint.id, { name: e.currentTarget.value })} aria-label="Nombre del joint" />
+                <p class="muted">Pieza: {project.parts.find((p) => p.id === selectedJoint.partId)?.name ?? '—'}</p>
+                <label class="field">Padre
+                  <select value={selectedJoint.parentId ?? ''} onchange={(e) => updateJoint(selectedJoint.id, { parentId: e.currentTarget.value || null })}>
+                    <option value="">Mundo</option>
+                    {#each parentOptions as part}<option value={part.id}>{part.name}</option>{/each}
+                  </select>
+                </label>
+                <div class="field-row">
+                  <label>Eje
+                    <select value={selectedJoint.axis} onchange={(e) => setJointAxis(selectedJoint.id, e.currentTarget.value)}>
+                      <option value="x">X</option><option value="y">Y</option><option value="z">Z</option>
+                    </select>
+                  </label>
+                  <label>Mín <input type="number" value={selectedJoint.min} oninput={(e) => updateJoint(selectedJoint.id, { min: +e.currentTarget.value })} /></label>
+                  <label>Máx <input type="number" value={selectedJoint.max} oninput={(e) => updateJoint(selectedJoint.id, { max: +e.currentTarget.value })} /></label>
+                </div>
+                <label class="field">
+                  Ángulo actual: <b class="mono-deg">{(pose[selectedJoint.id] ?? selectedJoint.value).toFixed(0)}°</b>
+                  <input
+                    class="range-ctrl"
+                    type="range"
+                    min={selectedJoint.min}
+                    max={selectedJoint.max}
+                    step="1"
+                    value={pose[selectedJoint.id] ?? selectedJoint.value}
+                    oninput={(e) => setJointValue(selectedJoint.id, +e.currentTarget.value)}
+                  />
+                </label>
+                <div class="subhead">Pivote <em>mundo, reposo</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['X', 'Y', 'Z'][i]} value={selectedJoint.pivot[i]} onchange={(v) => setJointVec(selectedJoint.id, i, v)} />
+                  {/each}
+                </div>
+                <div class="row-actions">
+                  <button class="ghost small" class:active-teal={pivotPick !== null} onclick={beginPivotPick} title="Haz clic en la bisagra en el visor">
+                    <Icon name="cube" size={13} /> Elegir pivote 3D
+                  </button>
+                  <button class="ghost small" onclick={() => addKeyframe(selectedJoint.id, time)}>
+                    <Icon name="plus" size={13} /> Key @ {time.toFixed(1)}s
+                  </button>
+                </div>
+                {#if pivotPick}
+                  <p class="note">Modo pivote activo: pon el joint en 0° y haz clic en la bisagra de la pieza en el visor.</p>
+                {/if}
+                <div class="data">
+                  <span>Keyframes</span><b>{project.sequence.filter((k) => k.jointId === selectedJoint.id).length}</b>
+                </div>
+                <button class="danger small" onclick={() => deleteJoint(selectedJoint.id)}><Icon name="trash" size={13} /> Eliminar joint</button>
+              </div>
+            {:else if selectedComponent}
+              <div class="section">
+                <div class="panel-head"><span class="panel-title">Componente</span><span class="kind">{selectedComponent.kind.replace('_', ' ')}</span></div>
+                <input class="name-input" value={selectedComponent.name} oninput={(e) => updateComponent(selectedComponent.id, { name: e.currentTarget.value })} aria-label="Nombre del componente" />
+                <div class="subhead">Posición <em>mm</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['X', 'Y', 'Z'][i]} value={selectedComponent.transform.position[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'position', i, v)} />
+                  {/each}
+                </div>
+                <div class="subhead">Rotación <em>°</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['RX', 'RY', 'RZ'][i]} value={selectedComponent.transform.rotation[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'rotation', i, v)} />
+                  {/each}
+                </div>
+                <div class="field-row">
+                  <label>Masa <input type="number" step="1" value={selectedComponent.props.massG ?? 0} oninput={(e) => setComponentMass(selectedComponent.id, +e.currentTarget.value)} /> g</label>
+                </div>
+                <div class="row-actions">
+                  <button class="danger small" onclick={() => deleteComponent(selectedComponent.id)}><Icon name="trash" size={13} /> Eliminar</button>
+                </div>
+              </div>
+            {:else}
+              <div class="section">
+                <div class="panel-head"><span class="panel-title">Resumen</span><span class="kind">sin selección</span></div>
+                <p class="empty-lede">Importa un STL o selecciona una pieza.</p>
+                <ol class="steps">
+                  <li>Importa una malla (.stl).</li>
+                  <li>Revisa escala, material y masa.</li>
+                  <li>Crea un joint y anima en el timeline inferior.</li>
+                </ol>
+                <div class="data">
+                  <span>Piezas</span><b>{project.parts.length}</b>
+                  <span>Joints</span><b>{project.joints.length}</b>
+                  <span>Componentes</span><b>{project.components.length}</b>
+                  <span>Masa total</span><b>{totalMass.toFixed(1)} g</b>
+                </div>
+              </div>
+            {/if}
+          {:else if mode === 'system'}
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Sistema</span><span class="kind">en vivo</span></div>
+              <p class="muted">Una sola vista: mecánica, electrónica y señales. Usa el timeline inferior para reproducir.</p>
+              <div class="data">
+                <span>Piezas</span><b>{project.parts.length}</b>
+                <span>Joints</span><b>{project.joints.length}</b>
+                <span>Componentes</span><b>{project.components.length}</b>
+                <span>Cables</span><b>{project.wires.length}</b>
+                <span>Masa</span><b>{totalMass.toFixed(1)} g</b>
+              </div>
+              {#if project.joints.length}
+                <div class="subhead">Ángulos</div>
+                <div class="live-list">
+                  {#each project.joints as joint}
+                    <div><span>{joint.name}</span><b class="mono-deg">{(pose[joint.id] ?? joint.value).toFixed(0)}°</b></div>
+                  {/each}
+                </div>
+              {/if}
+              {#if checks.length}
+                <div class="subhead">Chequeos</div>
+                {#each checks as check}
+                  <p class:error={check.level === 'error'} class:warning={check.level === 'warning'} class="check">{check.message}</p>
+                {/each}
+              {/if}
+            </div>
+          {:else if mode === 'electronics'}
+            {#if selectedComponent}
+              <div class="section">
+                <div class="panel-head"><span class="panel-title">Componente</span><span class="kind">{selectedComponent.kind.replace('_', ' ')}</span></div>
+                <input class="name-input" value={selectedComponent.name} oninput={(e) => updateComponent(selectedComponent.id, { name: e.currentTarget.value })} aria-label="Nombre del componente" />
+                <div class="subhead">Posición <em>mm</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['X', 'Y', 'Z'][i]} value={selectedComponent.transform.position[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'position', i, v)} />
+                  {/each}
+                </div>
+                <div class="subhead">Rotación <em>°</em></div>
+                <div class="vec">
+                  {#each [0, 1, 2] as i}
+                    <NumField label={['RX', 'RY', 'RZ'][i]} value={selectedComponent.transform.rotation[i]} onchange={(v) => setComponentVec(selectedComponent.id, 'rotation', i, v)} />
+                  {/each}
+                </div>
+                <div class="field-row">
+                  <label>Masa <input type="number" step="1" value={selectedComponent.props.massG ?? 0} oninput={(e) => setComponentMass(selectedComponent.id, +e.currentTarget.value)} /> g</label>
+                </div>
+                <button class="danger small" onclick={() => deleteComponent(selectedComponent.id)}><Icon name="trash" size={13} /> Eliminar</button>
+              </div>
+            {/if}
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Electrónica</span><span class="kind">{project.components.length} comp</span></div>
+              <div class="library-grid">
+                {#each COMPONENT_KINDS as kind}
+                  <button onclick={() => addComponent(kind)}><Icon name="plus" size={12} /> {COMPONENT_PRESETS[kind].name}</button>
+                {/each}
+              </div>
+            </div>
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Cables</span><span class="kind">{project.wires.length}</span></div>
+              <div class="wire-form">
+                <select bind:value={wireA} aria-label="Pin A"><option value="">Pin A</option>{#each allPins as pin}<option value={pin.id}>{pin.label}</option>{/each}</select>
+                <select bind:value={wireB} aria-label="Pin B"><option value="">Pin B</option>{#each allPins as pin}<option value={pin.id}>{pin.label}</option>{/each}</select>
+                <input bind:value={wireNet} placeholder="net" aria-label="Nombre de la red" />
+                <button class="primary small" onclick={addWire}><Icon name="plus" size={12} /> Conectar</button>
+              </div>
+              <div class="wire-list">
+                {#each project.wires as wire}
+                  <div class="wire-row">
+                    <span>{pinLabel(wire.a)} → {pinLabel(wire.b)}</span>
+                    <span class="mono">{wire.net}</span>
+                    <button class="eye" onclick={() => deleteWire(wire.id)} aria-label="Eliminar cable"><Icon name="trash" size={12} /></button>
+                  </div>
+                {/each}
+              </div>
+            </div>
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Chequeos</span><span class="kind">{checks.length}</span></div>
+              {#if !checks.length}
+                <p class="muted">Sin advertencias de alimentación.</p>
+              {:else}
+                {#each checks as check}
+                  <p class:error={check.level === 'error'} class:warning={check.level === 'warning'} class="check">{check.message}</p>
+                {/each}
+              {/if}
+            </div>
+          {:else if mode === 'program'}
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Programa</span><span class="kind">{project.sequence.length} claves</span></div>
+              <p class="muted">Usa el <b>timeline inferior</b> para mover el playhead, arrastrar diamantes o activar <b>Auto-key</b>. Cambia a vista <b>Tabla</b> si prefieres editar números exactos.</p>
+              <div class="data">
+                <span>Duración</span><b>{duration.toFixed(2)} s</b>
+                <span>Loop</span><b>{loop ? 'activo' : 'desactivado'}</b>
+                <span>Auto-key</span><b>{autoKey ? 'activo' : 'manual'}</b>
+              </div>
+              {#if project.joints.length}
+                <div class="subhead">Atajo rápido</div>
+                <div class="stack">
+                  {#each project.joints as joint}
+                    <button class="ghost small" onclick={() => addKeyframe(joint.id, time)}>
+                      <Icon name="plus" size={12} /> Clave {joint.name} @ {time.toFixed(2)}s ({(pose[joint.id] ?? joint.value).toFixed(0)}°)
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {:else}
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Fabricación</span><span class="kind">BOM</span></div>
+              <table class="bom">
+                <thead><tr><th>Elemento</th><th>Tipo</th><th class="num">Masa</th></tr></thead>
+                <tbody>
+                  {#each project.parts as part}
+                    <tr><td>{part.name}</td><td>{materialById(part.material).name}</td><td class="num">{massG(part).toFixed(1)} g</td></tr>
+                  {/each}
+                  {#each project.components as component}
+                    <tr><td>{component.name}</td><td>componente</td><td class="num">{(component.props.massG ?? 0).toFixed(1)} g</td></tr>
+                  {/each}
+                </tbody>
+              </table>
+              <div class="data">
+                <span>Masa total</span><b>{totalMass.toFixed(1)} g</b>
+                <span>Piezas</span><b>{project.parts.length}</b>
+                <span>Componentes</span><b>{project.components.length}</b>
+              </div>
+              <div class="stack">
+                <button class="primary small" onclick={exportBom}><Icon name="save" size={12} /> Exportar BOM CSV</button>
+                <button class="ghost small" onclick={() => exportStl('assembly')} disabled={!project.parts.length}><Icon name="save" size={12} /> Exportar ensamble STL</button>
+                <button class="ghost small" onclick={() => exportStl('selected')} disabled={selected?.type !== 'part'}><Icon name="save" size={12} /> Exportar pieza STL</button>
+                <button class="ghost small" onclick={screenshot}><Icon name="save" size={12} /> Captura PNG</button>
+              </div>
+              <p class="note">Anet ET4 / Cura / capa 0,2 mm / 3 paredes / 25 % relleno.</p>
+            </div>
+          {/if}
+
+          <div class="section project-section">
+            <div class="panel-head"><span class="panel-title">Proyecto</span><span class="kind">.hl1proj</span></div>
+            <label class="field">Autor <input bind:value={project.author} placeholder="tu nombre" /></label>
+            <label class="field">Notas <textarea bind:value={project.notes} rows="2"></textarea></label>
+          </div>
+        </div>
+      </div>
+    {/if}
+  </aside>
+
+  <!-- Floating Toast with Undo (F0-52) -->
+  {#if statusMsg}
+    <div class="toast-float" role="status" aria-live="polite">
+      <span>{statusMsg}</span>
+      {#if toastCanUndo}
+        <button class="toast-undo" onclick={undo}>Deshacer</button>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Bottom Floating Capsule: Timeline + Integrated Status (F0-53) -->
+  <div class="hud-bottom">
+    <TimelinePanel
+      joints={project.joints}
+      sequence={project.sequence}
+      {pose}
+      selectedJointId={selectedJoint?.id ?? null}
+      {time}
+      {duration}
+      {playing}
+      {loop}
+      {autoKey}
+      collapsed={timelineCollapsed}
+      onPlayToggle={() => (playing ? stop() : play())}
+      onLoopToggle={() => (loop = !loop)}
+      onAutoKeyToggle={() => (autoKey = !autoKey)}
+      onScrub={scrub}
+      onAddKeyframe={addKeyframe}
+      onMoveKeyframe={moveKeyframe}
+      onUpdateKeyframe={updateKeyframe}
+      onDeleteKeyframe={deleteKeyframe}
+      onSetJointValue={setJointValue}
+      onToggleCollapse={() => (timelineCollapsed = !timelineCollapsed)}
+    />
+    <div class="mini-status">
+      <span>mm · Z arriba</span>
+      <span>{project.parts.length} piezas · {project.joints.length} joints</span>
+      <span>{totalMass.toFixed(1)} g</span>
+      <span class:err-txt={errorCount > 0}>{errorCount} {errorCount === 1 ? 'error' : 'errores'}</span>
+      <span class="ok-txt">● autoguardado</span>
+    </div>
+  </div>
 </div>
 
 {#if showHelp}
@@ -1199,12 +1368,14 @@
       </div>
       <table class="shortcuts">
         <tbody>
+          <tr><td><kbd>Ctrl</kbd> <kbd>Z</kbd></td><td>Deshacer último cambio</td></tr>
+          <tr><td><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Z</kbd></td><td>Rehacer cambio</td></tr>
           <tr><td><kbd>Ctrl</kbd> <kbd>I</kbd></td><td>Importar STL</td></tr>
           <tr><td><kbd>Ctrl</kbd> <kbd>S</kbd></td><td>Guardar proyecto</td></tr>
           <tr><td><kbd>Ctrl</kbd> <kbd>O</kbd></td><td>Abrir proyecto</td></tr>
-          <tr><td><kbd>Espacio</kbd></td><td>Reproducir o detener</td></tr>
-          <tr><td><kbd>F</kbd></td><td>Encuadrar</td></tr>
-          <tr><td><kbd>Esc</kbd></td><td>Deseleccionar</td></tr>
+          <tr><td><kbd>Espacio</kbd></td><td>Reproducir o pausar timeline</td></tr>
+          <tr><td><kbd>F</kbd></td><td>Encuadrar cámara</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Deseleccionar / cancelar pivote</td></tr>
           <tr><td><kbd>Supr</kbd></td><td>Eliminar selección</td></tr>
           <tr><td><kbd>?</kbd></td><td>Esta ayuda</td></tr>
         </tbody>
@@ -1214,64 +1385,127 @@
 {/if}
 
 <style>
+  /* Braun × WebCAD Design Tokens (F0-51) */
   :global(:root) {
-    --paper: #eceef0;
-    --surface: #f5f6f7;
-    --panel: #ffffff;
-    --ink: #1b1f23;
-    --ink-2: #4a525a;
-    --muted: #747c85;
-    --rule: #d3d8dc;
-    --rule-strong: #b6bdc4;
-    --accent: #e8590c;
-    --accent-2: #c94a06;
-    --accent-soft: #fbe9df;
-    --ok: #2b8a3e;
-    --bad: #c92a2a;
-    --warn: #b7791f;
-    --viewport: #171a1e;
-    --hover: #eef0f2;
-    --hover-2: #f0f2f4;
-    --input-bg: #ffffff;
+    color-scheme: light;
+    --paper: #ecebe6;
+    --surface: #e6e5df;
+    --panel: #f5f4f0;
+    --panel-float: rgba(245, 244, 240, 0.94);
+    --ink: #1b1c1e;
+    --ink-2: #3d4047;
+    --muted: #5c5f66;
+    --rule: #d3d2ca;
+    --rule-strong: #bebdb4;
+    --accent: #d9531e;
+    --accent-2: #b84214;
+    --accent-soft: rgba(217, 83, 30, 0.12);
+    --teal: #0f766e;
+    --ok: #15803d;
+    --bad: #b91c1c;
+    --warn: #b45309;
+    --viewport: #e3e2dc;
+    --hover: #e2e1da;
+    --hover-2: #eae9e3;
+    --input-bg: #faf9f6;
+    --input-border: #b8b7ad;
+    --input-text: #18191b;
     --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
     --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
+
   :global(html[data-theme='dark']) {
-    --paper: #0f1216;
-    --surface: #14191e;
-    --panel: #171c21;
-    --ink: #e6e9ec;
-    --ink-2: #c2c9d0;
-    --muted: #8b949d;
-    --rule: #2a3138;
-    --rule-strong: #3a434b;
-    --accent: #f08c3a;
-    --accent-2: #ffb07c;
-    --accent-soft: #2a1a10;
-    --ok: #4ade80;
+    color-scheme: dark;
+    --paper: #17181a;
+    --surface: #25282d;
+    --panel: #1e2023;
+    --panel-float: rgba(28, 30, 34, 0.93);
+    --ink: #ecece8;
+    --ink-2: #c5c8ce;
+    --muted: #9398a1;
+    --rule: #2d3138;
+    --rule-strong: #3a404a;
+    --accent: #d9531e;
+    --accent-2: #ea6633;
+    --accent-soft: rgba(217, 83, 30, 0.16);
+    --teal: #14b8a6;
+    --ok: #34d399;
     --bad: #f87171;
     --warn: #fbbf24;
-    --viewport: #0b0e11;
-    --hover: #20262b;
-    --hover-2: #1d2328;
-    --input-bg: #11161a;
+    --viewport: #121315;
+    --hover: #2c3037;
+    --hover-2: #24272d;
+    --input-bg: #131518;
+    --input-border: #3c424b;
+    --input-text: #f2f3f5;
   }
-  :global(html), :global(body), :global(#app) { height: 100%; margin: 0; }
+
+  :global(html), :global(body), :global(#app) {
+    height: 100%;
+    margin: 0;
+  }
+
   :global(body) {
-    background: var(--paper);
+    background: var(--viewport);
     color: var(--ink);
     font-family: var(--sans);
-    font-size: 13px;
+    font-size: 12.5px;
     line-height: 1.4;
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
   }
-  .app { height: 100vh; display: flex; flex-direction: column; min-height: 0; }
-  button, input, textarea, select { font: inherit; color: inherit; }
+
+  .app {
+    --left-w: 264px;
+    --right-w: 316px;
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* Unified Form Controls (F0-51: zero white bleed in dark mode) */
+  button, input, textarea, select {
+    font: inherit;
+    color: inherit;
+  }
+  input[type='number'],
+  input[type='search'],
+  input:not([type]),
+  textarea,
+  select {
+    background-color: var(--input-bg);
+    color: var(--input-text);
+    border: 1px solid var(--input-border);
+    border-radius: 4px;
+  }
+  select option {
+    background-color: var(--panel);
+    color: var(--ink);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted);
+    opacity: 0.9;
+  }
+  input:-webkit-autofill,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-text-fill-color: var(--input-text);
+    box-shadow: 0 0 0 1000px var(--input-bg) inset;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  button:focus-visible {
+    outline: 1.5px solid var(--teal);
+    outline-offset: 1px;
+  }
+
   button {
-    background: transparent;
+    background: var(--surface);
     border: 1px solid var(--rule-strong);
-    border-radius: 2px;
+    border-radius: 5px;
     height: 26px;
     padding: 0 8px;
     display: inline-flex;
@@ -1279,177 +1513,599 @@
     gap: 5px;
     cursor: pointer;
     white-space: nowrap;
+    color: var(--ink);
   }
-  button:hover { background: var(--hover); border-color: var(--rule-strong); }
-  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  button:hover:not(:disabled) {
+    background: var(--hover);
+    border-color: var(--teal);
+  }
+  button:disabled {
+    opacity: 0.38;
+    cursor: not-allowed;
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+  button.primary:hover:not(:disabled) {
+    background: var(--accent-2);
+    border-color: var(--accent-2);
+  }
+  button.ghost {
+    background: transparent;
+    border-color: var(--rule-strong);
+  }
+  button.small {
+    height: 24px;
+    font-size: 11px;
+    padding: 0 7px;
+  }
+  button.active-teal {
+    border-color: var(--teal);
+    color: var(--teal);
+  }
+  .icon-btn {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    justify-content: center;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  /* Full-bleed 3D Stage */
+  .stage-full {
+    position: absolute;
+    inset: 0;
+    background: var(--viewport);
+  }
+  .stage-full.drag-over {
     outline: 2px solid var(--accent);
-    outline-offset: 1px;
+    outline-offset: -4px;
   }
-  button:disabled { color: #a6adb4; cursor: not-allowed; background: transparent; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 500; }
-  button.primary:hover { background: var(--accent-2); border-color: var(--accent-2); }
-  button.primary:disabled { background: var(--hover); border-color: var(--rule); color: var(--muted); }
-  button.ghost { background: transparent; }
-  button.small { height: 24px; font-size: 11.5px; }
-  .icon-btn { width: 26px; padding: 0; justify-content: center; border-color: transparent; }
-
-  header.topbar {
-    height: 52px; flex: 0 0 52px; display: flex; align-items: center; gap: 18px;
-    padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--rule-strong);
-  }
-  .brand { display: flex; align-items: center; gap: 9px; min-width: 190px; }
-  .monogram { font: 600 12px var(--mono); letter-spacing: .04em; border: 1px solid var(--ink); border-radius: 2px; padding: 4px 5px; line-height: 1; }
-  .brand-copy strong { display: block; font-size: 13px; font-weight: 600; line-height: 1.1; }
-  .brand-copy small { display: block; font-size: 10.5px; color: var(--muted); }
-  .project-field { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 120px; max-width: 430px; }
-  .project-field label { font-size: 10.5px; color: var(--muted); }
-  .project-field input { flex: 1; min-width: 0; border: 0; border-bottom: 1px solid var(--rule); background: transparent; font-size: 13px; font-weight: 500; padding: 4px 1px; border-radius: 0; }
-  .project-field input:focus { outline: none; border-bottom-color: var(--accent); }
-  .file-actions { display: flex; gap: 5px; margin-left: auto; }
-
-  .modebar { height: 36px; flex: 0 0 36px; display: flex; align-items: stretch; padding: 0 12px; background: var(--surface); border-bottom: 1px solid var(--rule); }
-  .modes { display: flex; align-items: stretch; gap: 2px; }
-  .modes button { border: 0; border-radius: 0; height: 100%; padding: 0 11px; color: var(--ink-2); background: transparent; border-bottom: 2px solid transparent; }
-  .modes button:hover { background: var(--hover); }
-  .modes button.active { color: var(--accent-2); border-bottom-color: var(--accent); font-weight: 500; }
-  .summary { margin-left: auto; display: flex; gap: 12px; align-items: center; font-size: 10.5px; color: var(--muted); }
-  .summary span { white-space: nowrap; }
-
-  .workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 264px minmax(0, 1fr) 328px; }
-  .panel { background: var(--panel); min-height: 0; overflow: auto; display: flex; flex-direction: column; }
-  .left { border-right: 1px solid var(--rule-strong); overflow: hidden; }
-  .right { border-left: 1px solid var(--rule-strong); }
-  .list-section { border-bottom: 1px solid var(--rule); }
-  .section-head { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border-bottom: 1px solid var(--rule); }
-  .section-head span { font-size: 11.5px; font-weight: 600; }
-  .section-head b { font: 10.5px var(--mono); color: var(--muted); margin-left: auto; }
-  .search { width: 84px; height: 23px; border: 1px solid var(--rule); border-radius: 2px; padding: 0 6px; font-size: 11px; background: var(--surface); }
-  .search:focus { background: var(--input-bg); border-color: var(--accent); outline: none; }
-  .list { padding: 3px 0 5px; max-height: 252px; overflow: auto; }
-  .part-row { display: flex; align-items: center; border-left: 2px solid transparent; padding-right: 4px; }
-  .part-row:hover { background: var(--hover-2); }
-  .part-row.active { background: var(--accent-soft); border-left-color: var(--accent); }
-  .part-main { flex: 1; min-width: 0; height: 26px; border: 0; border-radius: 0; background: transparent; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 0 10px; text-align: left; }
-  .part-main:hover { background: transparent; }
-  .part-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-  .part-mass { font: 10.5px var(--mono); color: var(--muted); }
-  .eye { width: 24px; height: 24px; border: 0; border-radius: 2px; padding: 0; justify-content: center; color: var(--muted); }
-  .eye:hover { color: var(--ink); background: var(--hover); border: 0; }
-  .joint-btn { color: var(--accent-2); }
-  .joint-btn.existing { color: var(--muted); }
-  .row-line { width: 100%; height: 26px; border: 0; border-radius: 0; display: flex; justify-content: space-between; gap: 8px; padding: 0 10px; font-size: 11.5px; text-align: left; border-left: 2px solid transparent; }
-  .row-line:hover { background: var(--hover-2); }
-  .row-line.active { background: var(--accent-soft); border-left-color: var(--accent); }
-  .row-line .mono { font: 10px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .add-line { width: calc(100% - 16px); margin: 4px 8px; justify-content: flex-start; border-color: transparent; color: var(--accent-2); font-size: 11px; }
-  .add-line:hover { border-color: var(--rule); background: var(--surface); }
-  .empty-line { padding: 7px 10px; font-size: 11px; color: var(--muted); margin: 0; }
-
-  .stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--viewport); }
-  .stage.drag-over { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .stage-view { position: relative; flex: 1; min-height: 0; }
-  .view-tools { position: absolute; top: 10px; left: 10px; display: flex; gap: 2px; z-index: 3; }
-  .view-tools button { height: 24px; border: 1px solid #3a4148; border-radius: 2px; background: rgba(14, 17, 20, .82); color: #c7cdd3; font-size: 10.5px; padding: 0 7px; }
-  .view-tools button:hover { background: #24292f; border-color: #5a636c; }
-  .stage-meta { position: absolute; right: 10px; bottom: 10px; z-index: 3; display: flex; gap: 8px; border: 1px solid #3a4148; background: rgba(14, 17, 20, .72); padding: 3px 6px; font: 9.5px var(--mono); color: #9aa2aa; }
   .drop {
-    position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 7px;
-    text-align: center; padding: 24px; color: #c7cdd3; pointer-events: none;
-    background: rgba(23, 26, 30, .35);
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 8px;
+    text-align: center;
+    padding: 24px;
+    color: var(--ink);
+    pointer-events: none;
+    z-index: 4;
   }
   .drop strong { font-size: 16px; font-weight: 600; }
-  .drop p { max-width: 340px; margin: 0; color: #9aa2aa; font-size: 11.5px; line-height: 1.5; }
+  .drop p { max-width: 340px; margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
   .drop button { pointer-events: auto; margin-top: 4px; }
 
-  .timeline { flex: 0 0 58px; display: flex; flex-direction: column; gap: 4px; padding: 6px 10px; background: var(--surface); border-top: 1px solid var(--rule-strong); }
-  .transport { display: flex; align-items: center; gap: 9px; }
-  .transport .time { font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
-  .scrub { flex: 1; accent-color: var(--accent); }
-  .joint-strip { display: flex; gap: 14px; overflow-x: auto; align-items: center; min-height: 22px; }
-  .pose-label { font-size: 10px; color: var(--muted); white-space: nowrap; }
-  .joint-slider { display: grid; grid-template-columns: auto 90px 30px; gap: 5px; align-items: center; font-size: 10px; color: var(--muted); white-space: nowrap; }
-  .joint-slider input { width: 90px; accent-color: var(--accent); }
-  .joint-slider b { font: 10px var(--mono); color: var(--ink); text-align: right; }
-  .muted { color: var(--muted); font-size: 11px; margin: 0; line-height: 1.45; }
+  /* Floating Capsules */
+  .capsule {
+    background: var(--panel-float);
+    border: 1px solid var(--rule-strong);
+    border-radius: 7px;
+    backdrop-filter: blur(8px);
+  }
 
-  .section { padding: 10px 12px; border-bottom: 1px solid var(--rule); }
-  .panel-head { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; }
+  .hud-top {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    z-index: 20;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .hud-top > * { pointer-events: auto; }
+
+  .cap-brand {
+    justify-self: start;
+    width: var(--left-w);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .monogram {
+    font: 700 11.5px var(--mono);
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+  .proj-input {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-color: transparent;
+    background-color: transparent;
+  }
+  .proj-input:hover,
+  .proj-input:focus {
+    background-color: var(--input-bg);
+    border-color: var(--input-border);
+  }
+  .sep {
+    width: 1px;
+    height: 16px;
+    background: var(--rule-strong);
+    flex-shrink: 0;
+  }
+
+  .cap-modes {
+    justify-self: center;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+  }
+  .mode-pill {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 4px;
+    font-size: 11.5px;
+  }
+  .mode-pill:hover {
+    color: var(--ink);
+    background: var(--hover);
+  }
+  .mode-pill.active {
+    background: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
+
+  .cap-actions {
+    justify-self: end;
+    width: var(--right-w);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 4px 6px;
+  }
+
+  /* Camera View Tools (Centered below modes) */
+  .view-tools {
+    position: absolute;
+    top: 50px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 14;
+    display: flex;
+    gap: 2px;
+    padding: 2px;
+    background: var(--panel-float);
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+  }
+  .view-tools button {
+    height: 22px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 10.5px;
+    padding: 0 7px;
+    border-radius: 3px;
+  }
+  .view-tools button:hover {
+    color: var(--ink);
+    background: var(--hover);
+  }
+
+  /* Left & Right Floating Panels */
+  .hud-left,
+  .hud-right {
+    position: absolute;
+    top: 54px;
+    z-index: 16;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 224px);
+  }
+  .hud-left { left: 10px; width: var(--left-w); }
+  .hud-right { right: 10px; width: var(--right-w); }
+  .hud-left.collapsed,
+  .hud-right.collapsed {
+    width: auto;
+  }
+  .collapse-chip {
+    background: var(--panel-float);
+    border: 1px solid var(--rule-strong);
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .panel-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-height: 100%;
+    overflow: hidden;
+  }
+  .card-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--rule);
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+  }
+  .mono-meta {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-size: 10px;
+    color: var(--teal);
+    font-weight: 500;
+  }
+  .panel-scroll {
+    overflow-y: auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Left Tree Sections */
+  .list-section { border-bottom: 1px solid var(--rule); }
+  .section-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .section-head span { font-size: 11px; font-weight: 600; }
+  .section-head b { font: 10px var(--mono); color: var(--muted); margin-left: auto; }
+  .search {
+    width: 82px;
+    height: 22px;
+    padding: 0 6px;
+    font-size: 10.5px;
+  }
+  .list { padding: 3px 0 4px; max-height: 170px; overflow-y: auto; }
+  .part-row {
+    display: flex;
+    align-items: center;
+    border-left: 2px solid transparent;
+    padding-right: 4px;
+  }
+  .part-row:hover { background: var(--hover-2); }
+  .part-row.active { background: var(--accent-soft); border-left-color: var(--accent); }
+  .part-main {
+    flex: 1;
+    min-width: 0;
+    height: 25px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 6px 0 8px;
+    text-align: left;
+  }
+  .part-main:hover { background: transparent; }
+  .part-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
+  .part-mass { font: 10px var(--mono); color: var(--muted); }
+  .eye {
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 3px;
+    padding: 0;
+    justify-content: center;
+    background: transparent;
+    color: var(--muted);
+  }
+  .eye:hover { color: var(--ink); background: var(--hover); }
+  .joint-btn { color: var(--accent); }
+  .joint-btn.existing { color: var(--teal); }
+  .row-line {
+    width: 100%;
+    height: 25px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    text-align: left;
+    border-left: 2px solid transparent;
+  }
+  .row-line:hover { background: var(--hover-2); }
+  .row-line.active { background: var(--accent-soft); border-left-color: var(--accent); }
+  .mono-deg { font: 10.5px var(--mono); color: var(--teal); }
+  .add-line {
+    width: calc(100% - 14px);
+    margin: 4px 7px;
+    justify-content: flex-start;
+    border-color: transparent;
+    background: transparent;
+    color: var(--accent);
+    font-size: 11px;
+  }
+  .add-line:hover { border-color: var(--rule); background: var(--hover); }
+  .empty-line { padding: 6px 8px; font-size: 10.5px; color: var(--muted); margin: 0; }
+
+  /* Right Inspector Sections */
+  .section { padding: 9px 10px; border-bottom: 1px solid var(--rule); }
+  .panel-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
   .panel-title { font-size: 11.5px; font-weight: 600; }
-  .kind { font: 10px var(--mono); color: var(--muted); margin-left: auto; border: 1px solid var(--rule); border-radius: 2px; padding: 1px 5px; }
-  .name-input { width: 100%; border: 1px solid var(--rule); border-radius: 2px; padding: 5px 6px; font-size: 13px; font-weight: 500; margin-bottom: 4px; }
-  .field-row { display: flex; gap: 8px; align-items: end; margin-top: 8px; flex-wrap: wrap; }
-  .field-row label { display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); white-space: nowrap; }
-  .field-row input[type="number"] { width: 64px; height: 24px; border: 1px solid var(--rule); border-radius: 2px; padding: 0 5px; font: 11px var(--mono); }
-  .field-row input[type="color"] { width: 34px; height: 24px; border: 1px solid var(--rule); border-radius: 2px; background: none; padding: 1px; }
-  .field-row select, .field select { height: 24px; border: 1px solid var(--rule); border-radius: 2px; background: var(--input-bg); padding: 0 4px; font-size: 11px; }
-  .subhead { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); margin: 10px 0 3px; border-bottom: 1px solid var(--rule); padding-bottom: 2px; }
-  .subhead em { font-style: normal; font-family: var(--mono); }
+  .kind {
+    font: 10px var(--mono);
+    color: var(--muted);
+    margin-left: auto;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+  .name-input {
+    width: 100%;
+    padding: 4px 7px;
+    font-size: 12.5px;
+    font-weight: 500;
+    margin-bottom: 4px;
+  }
+  .field-row {
+    display: flex;
+    gap: 6px;
+    align-items: end;
+    margin-top: 7px;
+    flex-wrap: wrap;
+  }
+  .field-row label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .field-row input[type='number'] {
+    width: 60px;
+    height: 24px;
+    padding: 0 5px;
+    font: 11px var(--mono);
+  }
+  .field-row input[type='color'] {
+    width: 32px;
+    height: 24px;
+    border: 1px solid var(--input-border);
+    border-radius: 4px;
+    background: var(--input-bg);
+    padding: 1px;
+  }
+  .field-row select,
+  .field select {
+    height: 24px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+  .range-ctrl {
+    width: 100%;
+    accent-color: var(--accent);
+    margin: 2px 0;
+  }
+  .subhead {
+    display: flex;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--muted);
+    margin: 9px 0 4px;
+    border-bottom: 1px solid var(--rule);
+    padding-bottom: 2px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .subhead em { font-style: normal; font-family: var(--mono); text-transform: none; }
   .vec { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
-  .data { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; margin: 9px 0; font-size: 11.5px; }
+  .data {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 3px 8px;
+    margin: 8px 0;
+    font-size: 11px;
+  }
   .data span { color: var(--muted); }
-  .data b { font: 11.5px var(--mono); font-weight: 500; text-align: right; }
-  .row-actions { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
-  .danger { border-color: #d9a3a3; color: var(--bad); }
-  .danger:hover { background: #fbeaea; border-color: var(--bad); }
-  .stack { display: grid; gap: 5px; margin-top: 8px; }
-  .note { color: var(--muted); font-size: 10.5px; line-height: 1.45; margin: 9px 0 0; padding-left: 8px; border-left: 2px solid var(--rule); }
-  .empty-lede { font-size: 12.5px; color: var(--ink-2); margin: 8px 0 4px; }
-  .steps { margin: 8px 0; padding-left: 18px; font-size: 11.5px; color: var(--ink-2); line-height: 1.6; }
-  .field { display: grid; gap: 3px; font-size: 10.5px; color: var(--muted); margin-top: 7px; }
-  .field input, .field textarea { width: 100%; border: 1px solid var(--rule); border-radius: 2px; padding: 5px 6px; font-size: 12px; background: var(--input-bg); }
+  .data b { font: 11px var(--mono); font-weight: 500; text-align: right; }
+  .row-actions { display: flex; gap: 5px; margin-top: 7px; flex-wrap: wrap; }
+  .danger { border-color: var(--bad); color: var(--bad); background: transparent; }
+  .danger:hover:not(:disabled) { background: rgba(248, 113, 113, 0.14); border-color: var(--bad); }
+  .stack { display: grid; gap: 5px; margin-top: 7px; }
+  .note {
+    color: var(--muted);
+    font-size: 10.5px;
+    line-height: 1.45;
+    margin: 8px 0 0;
+    padding-left: 7px;
+    border-left: 2px solid var(--rule-strong);
+  }
+  .muted { color: var(--muted); font-size: 11px; margin: 0; line-height: 1.45; }
+  .empty-lede { font-size: 12px; color: var(--ink-2); margin: 6px 0 4px; }
+  .steps { margin: 6px 0; padding-left: 16px; font-size: 11px; color: var(--ink-2); line-height: 1.55; }
+  .field {
+    display: grid;
+    gap: 3px;
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 7px;
+  }
+  .field input,
+  .field textarea {
+    width: 100%;
+    padding: 4px 6px;
+    font-size: 11.5px;
+  }
   table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  th, td { text-align: left; padding: 4px 3px; border-bottom: 1px solid var(--rule); }
-  th { color: var(--muted); font-weight: 400; }
+  th, td { text-align: left; padding: 3px 3px; border-bottom: 1px solid var(--rule); }
+  th { color: var(--muted); font-weight: 500; font-size: 10px; }
   td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
-  tbody tr:hover { background: var(--surface); }
-  .library-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
-  .library-grid button { justify-content: flex-start; font-size: 10.5px; height: 25px; padding: 0 5px; border-color: transparent; }
-  .library-grid button:hover { border-color: var(--rule); background: var(--surface); }
+  .library-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .library-grid button {
+    justify-content: flex-start;
+    font-size: 10.5px;
+    height: 25px;
+    padding: 0 5px;
+    border-color: var(--rule);
+  }
   .wire-form { display: grid; grid-template-columns: 1fr; gap: 4px; }
-  .wire-form select, .wire-form input { width: 100%; height: 25px; border: 1px solid var(--rule); border-radius: 2px; padding: 0 5px; font-size: 10.5px; background: var(--input-bg); }
+  .wire-form select,
+  .wire-form input { width: 100%; height: 24px; padding: 0 5px; font-size: 10.5px; }
   .wire-list { margin-top: 6px; }
-  .wire-row { display: grid; grid-template-columns: 1fr auto 24px; gap: 6px; align-items: center; padding: 3px 0; border-bottom: 1px solid var(--rule); font-size: 10.5px; }
+  .wire-row {
+    display: grid;
+    grid-template-columns: 1fr auto 22px;
+    gap: 5px;
+    align-items: center;
+    padding: 3px 0;
+    border-bottom: 1px solid var(--rule);
+    font-size: 10.5px;
+  }
   .wire-row .mono { font: 9.5px var(--mono); color: var(--muted); }
-  .check { font-size: 10.5px; line-height: 1.4; margin: 4px 0; padding-left: 7px; border-left: 2px solid var(--rule); color: var(--muted); }
+  .check {
+    font-size: 10.5px;
+    line-height: 1.4;
+    margin: 4px 0;
+    padding-left: 7px;
+    border-left: 2px solid var(--rule);
+    color: var(--muted);
+  }
   .check.error { border-left-color: var(--bad); color: var(--bad); }
   .check.warning { border-left-color: var(--warn); color: var(--warn); }
-  .live-list { display: grid; gap: 2px; font-size: 11px; }
+  .live-list { display: grid; gap: 3px; font-size: 11px; }
   .live-list div { display: flex; justify-content: space-between; }
-  .live-list b { font: 10.5px var(--mono); }
-  .keyframes input, .keyframes select { width: 100%; height: 23px; border: 1px solid var(--rule); border-radius: 2px; padding: 0 4px; font-size: 10.5px; }
-  .keyframes th:nth-child(2), .keyframes td:nth-child(2) { width: 82px; }
-  .keyframes select { min-width: 78px; }
-  .project-section { margin-top: auto; }
 
-  .statusbar {
-    flex: 0 0 26px; display: flex; align-items: center; gap: 14px; padding: 0 10px;
-    background: var(--surface); border-top: 1px solid var(--rule-strong);
-    font: 10px var(--mono); color: var(--muted);
+  /* Floating Toast (F0-52) */
+  .toast-float {
+    position: absolute;
+    bottom: 162px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--panel);
+    border: 1px solid var(--accent);
+    color: var(--ink);
+    padding: 5px 10px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
   }
-  .status-message { color: var(--accent-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .status-right { margin-left: auto; }
-  .help { border: 0; height: 20px; font-size: 10px; color: var(--muted); padding: 0 4px; }
-  .help:hover { color: var(--ink); background: var(--hover); border: 0; }
+  .toast-undo {
+    height: 20px;
+    padding: 0 7px;
+    font-size: 10.5px;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 600;
+  }
 
-  .modal-backdrop { position: fixed; inset: 0; background: rgba(27, 31, 35, .45); display: grid; place-items: center; z-index: 100; }
-  .modal { width: 380px; max-width: calc(100vw - 32px); background: var(--panel); border: 1px solid var(--rule-strong); border-radius: 2px; box-shadow: 0 18px 48px rgba(0, 0, 0, .18); }
-  .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--rule); }
+  /* Bottom Floating Timeline + Mini Status */
+  .hud-bottom {
+    position: absolute;
+    bottom: 10px;
+    left: 10px;
+    right: 10px;
+    z-index: 18;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .mini-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 2px 10px;
+    font: 10px var(--mono);
+    color: var(--muted);
+    background: var(--panel-float);
+    border: 1px solid var(--rule);
+    border-radius: 5px;
+  }
+  .err-txt { color: var(--bad); font-weight: 600; }
+  .ok-txt { color: var(--teal); }
+
+  /* Help Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(12, 14, 18, 0.55);
+    display: grid;
+    place-items: center;
+    z-index: 100;
+  }
+  .modal {
+    width: 380px;
+    max-width: calc(100vw - 32px);
+    background: var(--panel);
+    border: 1px solid var(--rule-strong);
+    border-radius: 7px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--rule);
+  }
   .modal-head h2 { font-size: 13px; margin: 0; font-weight: 600; }
   .shortcuts td { padding: 6px 10px; border-bottom: 1px solid var(--rule); font-size: 11.5px; }
   .shortcuts td:first-child { width: 132px; white-space: nowrap; }
-  kbd { font: 10px var(--mono); border: 1px solid var(--rule-strong); border-bottom-width: 2px; border-radius: 2px; padding: 1px 4px; background: var(--surface); color: var(--ink-2); }
+  kbd {
+    font: 10px var(--mono);
+    border: 1px solid var(--rule-strong);
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    padding: 1px 5px;
+    background: var(--surface);
+    color: var(--ink);
+  }
 
-  @media (max-width: 1120px) {
-    .workspace { grid-template-columns: 232px minmax(0, 1fr) 292px; }
-    .brand-copy small { display: none; }
+  @media (max-width: 1040px) {
+    .app {
+      --left-w: 224px;
+      --right-w: 256px;
+    }
+    .cap-actions .lbl { display: none; }
   }
-  @media (max-width: 900px) {
-    :global(body) { overflow: auto; }
-    .app { height: auto; min-height: 100vh; }
-    .workspace { grid-template-columns: 1fr; }
-    .left, .right { border: 0; border-top: 1px solid var(--rule-strong); max-height: 46vh; }
-    .stage-view { min-height: 58vh; }
-    .project-field { display: none; }
+  @media (max-width: 780px) {
+    .hud-top { display: flex; flex-wrap: wrap; }
+    .cap-brand, .cap-actions { width: auto; }
+    .view-tools { display: none; }
+    .hud-left, .hud-right { top: 96px; max-height: 36vh; }
   }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
 </style>

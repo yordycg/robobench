@@ -40,12 +40,18 @@
     min-width: 0;
     width: 100%;
     font: inherit;
+    font-family: var(--mono);
     font-size: 11px;
-    color: var(--fg);
-    background: var(--sec);
-    border: 1px solid var(--border);
-    border-radius: 5px;
+    color: var(--input-text);
+    background-color: var(--input-bg);
+    border: 1px solid var(--input-border);
+    border-radius: 4px;
     padding: 3px 5px;
+  }
+  .num input:focus {
+    outline: none;
+    border-color: var(--teal);
+    box-shadow: 0 0 0 1px var(--teal);
   }
   .num em {
     font-style: normal;
