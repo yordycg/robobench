@@ -1,48 +1,40 @@
-# Plataforma — backlog v1.1
+# Plataforma — backlog v1.2
 
-> Deudas detectadas en la validación del dedo (2026-12-10). No implementar en el hilo de validación; van en el hilo de plataforma.
+> La base UI/UX **v1.1** (layout L1 Braun × WebCAD, tema oscuro sin controles blancos, undo/redo + toast y timeline por joint) quedó implementada y validada visualmente el 2026-12-14 (`F0-51`, `F0-52`, `F0-53` en `review`).
 
-## 1. Tema oscuro: controles que siguen blancos
+## 1. Prompt Kit portable + contrato de importación (`F0-56`)
 
-**Síntoma:** al crear/editar un joint en modo oscuro, el nombre, los campos de mínimo/máximo y el pivote siguen con fondo blanco. También puede pasar en selects y campos de formulario.
+**Objetivo:** que cualquier persona (modelando a mano o con IA, sin tener este repositorio) pueda generar piezas `.stl` compatibles e importar un ensamble limpio en la plataforma.
 
-**Causa probable:** algunos controles usan el fondo por defecto del navegador o `background: #fff` en estilos que no pasaron a variables de tema. El tema oscuro define variables, pero no todos los inputs las consumen.
+**Alcance:**
+- Modal o drawer **"Prompt Kit"** accesible desde la cabecera con plantillas copiables:
+  - Prompt estándar para generar piezas `.stl` separadas (unidades `mm`, orientación `Z` arriba, malla cerrada, un archivo por eslabón móvil).
+  - Esquema opcional `assembly.json` (piezas, materiales, pivotes y ejes de joints).
+- Importador capaz de leer `*.stl` + `assembly.json` opcional para pre-armar materiales y joints.
+- Guía breve embebida para quienes modelan manualmente (FreeCAD, Fusion, SolidCraft, `build123d`).
 
-**Criterio de aceptación:**
+## 2. Módulo de impresoras 3D y simulador G-code en Fabricación (`F0-57`)
 
-- Ningún `input`, `select`, `textarea` o `option` con fondo blanco en `data-theme="dark"`.
-- Hover, focus, disabled y autofill legibles.
-- Contraste de texto ≥ 4.5:1 en controles y placeholders.
-- Captura de: joint inspector, cables, programa, fabricación y modal de atajos en dark.
-- `svelte-check` sin warnings.
+**Objetivo:** integrar en el modo `Fabricación` (100% offline, sin CDNs) la validación de volumen de impresión y la previsualización capa por capa de archivos `.gcode`.
 
-## 2. Creación y edición de joints
+**Alcance:**
+- Catálogo de **impresoras base** en JSON: `Anet ET4 Pro` (220×220×250 mm, cartesiana), `Ender 3` (220×220×250 mm), `Bambu Lab A1 Mini` (180×180×180 mm, cantilever) y `CoreXY 250` (250×250×250 mm).
+- Cambio rápido de impresora en el visor 3D y verificación automática de si las piezas `.stl` del proyecto caben en la cama.
+- Parser y visor `.gcode` offline (capas, scrubber, tiempo/filamento estimado y consola básica), portando lo útil del prototipo de clase (`learning/exercises/w3-c2/printer/`).
 
-**Síntoma:** el joint se crea al instante con el botón `+`; no hay un paso de “Guardar joint” y no hay undo. El autosave evita perderlo, pero la acción es irreversible sin borrar.
+## 3. Generador paramétrico de impresoras desde nombre + especificaciones (`F0-58`)
 
-**Opciones:**
+**Objetivo:** permitir agregar cualquier impresora nueva sin programarla a mano.
 
-| Opción | Cómo | Ventaja | Riesgo |
-|---|---|---|---|
-| A. Instantáneo + undo | Crear/editar directo, autosave, undo/redo | Menos clics, coherente con el resto | Sin undo se siente frágil |
-| B. Borrador + Guardar | Panel de borrador con Guardar/Aplicar/Cancelar | Control explícito | Un clic extra por joint |
-| C. Híbrido | Instantáneo + “Aplicar” solo si hay cambios peligrosos | Equilibrio | Más estados que explicar |
+**Alcance:**
+- Esquema JSON de perfil de impresora (`nombre`, `cinemática`, `build_volume`, `frame_mm`, `boquilla`, `t_max_nozzle`, `t_max_bed`, `velocidad`).
+- Generador 3D paramétrico por arquetipo cinemático (`cartesiana-bed-slinger`, `corexy`, `cantilever`).
+- Formulario rápido + botón **"Copiar prompt de perfil de impresora"** para que una IA convierta cualquier ficha técnica en el JSON listo para pegar y guardar en la librería local.
 
-**Recomendación:** A con **undo/redo** y un toast; el guardado del proyecto ya está en la cabecera y el autosave cubre la recarga. No agregar “Guardar joint” si el proyecto ya se guarda.
+---
 
-**Criterio:** crear, editar, borrar y rehacer un joint; recargar y conservar; undo/redo con teclado; sin pérdida de datos.
+## Cerrado en v1.1 (2026-12-14)
 
-## 3. Keyframes y timeline
-
-**Problema:** la tabla actual de keyframes es manual y el playhead no se usa para crear; mover un slider no crea una clave. Para el dedo hay que editar tiempo, joint y valor a mano, y el flujo no se entiende.
-
-**Opciones:**
-
-- Timeline por joint, con playhead y claves arrastrables.
-- Auto-key: al mover un slider en un tiempo, se crea/actualiza la clave de ese joint.
-- Lista de keyframes (la tabla actual) como vista de datos.
-- DSL de secuencia (texto) para usuarios avanzados.
-
-**Recomendación:** timeline por joint + **“Agregar keyframe en el playhead”** + auto-key opcional + borrar/arrastrar + play/pausa/loop. La tabla queda como vista de datos, no como editor principal.
-
-**Criterio:** crear 0→90° en MCP y PIP, reproducir, hacer scrub, loop, guardar/cargar y test E2E; el servo visual sigue siendo independiente del joint hasta la v1.1 de servo→joint.
+- `F0-51` — Tema oscuro/claro Braun × WebCAD sin controles blancos (`NumField.svelte` + `App.svelte`, `svelte-check` 0 warnings).
+- `F0-52` — Edición instantánea de joints + historial undo/redo (`history.ts`, `Ctrl/Cmd+Z`, toast con Deshacer).
+- `F0-53` — Timeline por joint (`TimelinePanel.svelte`: playhead, scrubbing, diamantes arrastrables, `Play/Loop`, `+ Keyframe`, `Auto-key` y vista `Tabla`).
