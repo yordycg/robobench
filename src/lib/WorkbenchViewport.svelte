@@ -7,6 +7,9 @@
   import { base64ToArrayBuffer } from './project2';
   import { componentPreset, type Component, type Joint, type Part, type Selection, type Vec3, type Wire } from './model';
   import { jointOrder } from './analysis';
+  import { buildPrinterRig, type PrinterProfile, type PrinterRig } from './printers';
+  import { buildComponentMesh } from './electronics3d';
+  import type { ParsedGcode } from './gcode';
 
   interface Props {
     parts: Part[];
@@ -16,6 +19,10 @@
     wires: Wire[];
     selected: Selection;
     pivotPick: string | null;
+    fabricationMode?: boolean;
+    printer?: PrinterProfile | null;
+    gcode?: ParsedGcode | null;
+    gcodeStep?: number;
     onselect: (selection: Selection) => void;
     onpivot: (point: Vec3) => void;
   }
@@ -28,6 +35,10 @@
     wires,
     selected,
     pivotPick,
+    fabricationMode = false,
+    printer = null,
+    gcode = null,
+    gcodeStep = 0,
     onselect,
     onpivot,
   }: Props = $props();
@@ -57,6 +68,12 @@
   let lastSignature = '';
   let lastContentCount = -1;
   let resizeObserver: ResizeObserver;
+  let printerRig: PrinterRig | null = null;
+  let lastPrinterId = '';
+  let gcodeLineObj: THREE.LineSegments | null = null;
+  let gcodeVertexBySegment: Int32Array = new Int32Array(0);
+  let lastGcodeRef: ParsedGcode | null = null;
+  let lastFabMode = false;
 
   const loader = new STLLoader();
 
@@ -188,11 +205,8 @@
       group.scale.set(...component.transform.scale);
       group.userData.componentId = component.id;
 
-      const box = new THREE.Mesh(
-        new THREE.BoxGeometry(...preset.size),
-        materialFor(component.color),
-      );
-      group.add(box);
+      const mesh3d = buildComponentMesh(component.kind);
+      group.add(mesh3d);
       for (const pin of preset.pins) {
         const marker = new THREE.Mesh(
           new THREE.SphereGeometry(2.2, 10, 8),
@@ -249,6 +263,7 @@
     }
 
     root = nextRoot;
+    root.visible = !fabricationMode;
     scene.add(root);
     applyPose();
     updateSelection();
@@ -340,9 +355,10 @@
   }
 
   function frame(direction?: THREE.Vector3) {
-    if (!root) return;
-    root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(root);
+    const targetObj = fabricationMode && printerRig ? printerRig.root : root;
+    if (!targetObj) return;
+    targetObj.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(targetObj);
     if (box.isEmpty()) return;
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
@@ -353,6 +369,102 @@
     camera.up.set(0, 0, 1);
     controls.target.copy(center);
     controls.update();
+  }
+
+  function rebuildPrinter() {
+    if (!scene) return;
+    if (root) root.visible = !fabricationMode;
+    grid.visible = !fabricationMode;
+
+    if (!fabricationMode || !printer) {
+      if (printerRig) printerRig.root.visible = false;
+      lastFabMode = fabricationMode;
+      return;
+    }
+
+    const sig = `${printer.id}:${printer.buildVolume.join(',')}:${printer.kinematics}`;
+    if (!printerRig || lastPrinterId !== sig) {
+      if (printerRig) {
+        scene.remove(printerRig.root);
+        disposeObject(printerRig.root);
+        printerRig = null;
+        gcodeLineObj = null;
+        lastGcodeRef = null;
+      }
+      printerRig = buildPrinterRig(printer);
+      scene.add(printerRig.root);
+      lastPrinterId = sig;
+    }
+    printerRig.root.visible = true;
+    selectionBox.visible = false;
+
+    if (!lastFabMode && fabricationMode) {
+      frame(new THREE.Vector3(0.45, -1, 0.55).normalize());
+    }
+    lastFabMode = fabricationMode;
+    rebuildGcodeMesh();
+    updateGcodeStep();
+  }
+
+  function rebuildGcodeMesh() {
+    if (!printerRig || !printer) return;
+    if (gcode === lastGcodeRef) return;
+    lastGcodeRef = gcode;
+
+    if (gcodeLineObj) {
+      printerRig.bedGroup.remove(gcodeLineObj);
+      gcodeLineObj.geometry.dispose();
+      (gcodeLineObj.material as THREE.Material).dispose();
+      gcodeLineObj = null;
+      gcodeVertexBySegment = new Int32Array(0);
+    }
+
+    if (!gcode || gcode.segments.length === 0) return;
+
+    const [bx, by] = printer.buildVolume;
+    const extCount = gcode.stats.extrusionCount;
+    const positions = new Float32Array(extCount * 6);
+    const vertexBySeg = new Int32Array(gcode.segments.length);
+    let v = 0;
+
+    for (let i = 0; i < gcode.segments.length; i++) {
+      const s = gcode.segments[i];
+      if (s.extrude) {
+        const base = v * 3;
+        positions[base] = s.x1 - bx / 2;
+        positions[base + 1] = s.y1 - by / 2;
+        positions[base + 2] = s.z1;
+        positions[base + 3] = s.x2 - bx / 2;
+        positions[base + 4] = s.y2 - by / 2;
+        positions[base + 5] = s.z2;
+        v += 2;
+      }
+      vertexBySeg[i] = v;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setDrawRange(0, v);
+    const mat = new THREE.LineBasicMaterial({ color: 0xe8590c, transparent: true, opacity: 0.9 });
+    gcodeLineObj = new THREE.LineSegments(geo, mat);
+    gcodeLineObj.name = 'gcode-toolpath';
+    printerRig.bedGroup.add(gcodeLineObj);
+    gcodeVertexBySegment = vertexBySeg;
+  }
+
+  function updateGcodeStep() {
+    if (!printerRig || !printer) return;
+    if (!gcode || gcode.segments.length === 0) {
+      printerRig.updateKinematics(printer.buildVolume[0] / 2, printer.buildVolume[1] / 2, 15);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(gcode.segments.length, Math.floor(gcodeStep)));
+    if (gcodeLineObj) {
+      const drawVerts = clamped === 0 ? 0 : gcodeVertexBySegment[clamped - 1] ?? 0;
+      gcodeLineObj.geometry.setDrawRange(0, drawVerts);
+    }
+    const seg = clamped > 0 ? gcode.segments[clamped - 1] : gcode.segments[0];
+    printerRig.updateKinematics(seg.x2, seg.y2, seg.z2);
   }
 
   export function fitView() {
@@ -396,7 +508,7 @@
     group.updateMatrixWorld(true);
     const data = new STLExporter().parse(group, { binary: true }) as unknown as DataView;
     const blob = new Blob([data as unknown as BlobPart], { type: 'model/stl' });
-    return { blob, name: 'HL1_ensamble.stl' };
+    return { blob, name: 'RoboBench_ensamble.stl' };
   }
 
   onMount(() => {
@@ -529,6 +641,18 @@
     const _ = selected;
     void _;
     if (ready) updateSelection();
+  });
+
+  $effect(() => {
+    const _ = [fabricationMode, printer, gcode];
+    void _;
+    if (ready) rebuildPrinter();
+  });
+
+  $effect(() => {
+    const _ = [gcodeStep, gcode, fabricationMode];
+    void _;
+    if (ready && fabricationMode) updateGcodeStep();
   });
 </script>
 

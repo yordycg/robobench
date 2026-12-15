@@ -6,7 +6,7 @@
 
 ## Abrir sin comandos
 
-Doble clic en [`HL1_platform.html`](HL1_platform.html). Es un solo archivo offline: JS, CSS y fuentes embebidas. No necesita servidor, `npm` ni internet. Se importan los STL desde el disco.
+Doble clic en [`RoboBench.html`](RoboBench.html). Es un solo archivo offline: JS, CSS y fuentes embebidas. No necesita servidor, `npm` ni internet. Se importan los STL desde el disco.
 
 La cabecera tiene **tema claro/oscuro**. El proyecto se **autoguarda** en el navegador (localStorage) y se restaura al volver a abrir; igual conviene guardar el `.hl1proj` para compartirlo.
 
@@ -82,7 +82,7 @@ cd platform
 npm install
 npm run dev          # http://localhost:5173
 npm run build        # dist/ estático
-npm run build:single # regenera HL1_platform.html
+npm run build:single # regenera RoboBench.html
 npm run preview      # sirve dist/
 npm test             # Vitest
 npm run check        # svelte-check
@@ -109,7 +109,7 @@ npm run test:e2e     # smoke test con Chromium (preview corriendo)
 
 ```text
 platform/
-  HL1_platform.html      app completa en un archivo (doble clic)
+  RoboBench.html         app completa en un archivo (doble clic)
   src/
     App.svelte           UI, modos y estado del proyecto
     lib/WorkbenchViewport.svelte  escena Three.js, joints, componentes, cables

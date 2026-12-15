@@ -4,7 +4,20 @@
   import WorkbenchViewport from './lib/WorkbenchViewport.svelte';
   import NumField from './lib/NumField.svelte';
   import TimelinePanel from './lib/TimelinePanel.svelte';
+  import FabricationPanel from './lib/FabricationPanel.svelte';
   import Icon from './lib/Icon.svelte';
+  import {
+    BASE_PRINTERS,
+    loadCustomPrinters,
+    saveCustomPrinters,
+    type PrinterProfile,
+  } from './lib/printers';
+  import { parseGcode, type ParsedGcode } from './lib/gcode';
+  import {
+    DEFAULT_PRINT_SETTINGS,
+    slicePartsToGcode,
+    type PrintSettings,
+  } from './lib/slicer';
   import {
     COMPONENT_PRESETS,
     MATERIALS,
@@ -47,13 +60,12 @@
     type HistoryState,
   } from './lib/history';
 
-  type Mode = 'model' | 'system' | 'electronics' | 'program' | 'fabrication';
+  type Mode = 'model' | 'electronics' | 'system' | 'fabrication';
 
   const MODES: [Mode, string][] = [
     ['model', 'Modelo'],
-    ['system', 'Sistema'],
     ['electronics', 'Electrónica'],
-    ['program', 'Programa'],
+    ['system', 'Sistema'],
     ['fabrication', 'Fabricación'],
   ];
 
@@ -81,6 +93,8 @@
   let toastCanUndo = $state(false);
   let filter = $state('');
   let showHelp = $state(false);
+  let showSaveModal = $state(false);
+  let dirty = $state(false);
   let dragOver = $state(false);
   let leftCollapsed = $state(false);
   let rightCollapsed = $state(false);
@@ -101,6 +115,20 @@
   let theme = $state<'light' | 'dark'>('dark');
   let booted = $state(false);
   let autosaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+  let printers = $state<PrinterProfile[]>([...BASE_PRINTERS, ...loadCustomPrinters()]);
+  let selectedPrinterId = $state('anet-et4-pro');
+  let printSettings = $state<PrintSettings>({ ...DEFAULT_PRINT_SETTINGS });
+  let gcode = $state<ParsedGcode | null>(null);
+  let gcodeSource = $state<'auto' | 'file' | null>(null);
+  let gcodeRawText = $state('');
+  let gcodeStep = $state(0);
+  let gcodePlaying = $state(false);
+  let gcodeSpeed = $state(20);
+  let gcodeRaf = 0;
+  let activePrinter = $derived(
+    printers.find((p) => p.id === selectedPrinterId) ?? printers[0],
+  );
 
   let canUndo = $derived(history.past.length > 0);
   let canRedo = $derived(history.future.length > 0);
@@ -211,6 +239,7 @@
   }
 
   function recordUndo(label: string, coalesceKey?: string) {
+    dirty = true;
     const now = performance.now();
     if (coalesceKey && coalesceKey === lastHistoryTag && now - lastHistoryStamp < 650) {
       lastHistoryStamp = now;
@@ -254,7 +283,7 @@
   function setMode(next: Mode) {
     mode = next;
     if (rightCollapsed) rightCollapsed = false;
-    if (next === 'program' && timelineCollapsed) timelineCollapsed = false;
+    if (next === 'system' && timelineCollapsed) timelineCollapsed = false;
   }
 
   async function importFiles(files: FileList | File[]) {
@@ -652,7 +681,13 @@
 
   function saveProject() {
     downloadText(`${safeFileName(project.name)}.hl1proj`, serializeProject(project));
-    showStatus('Proyecto guardado');
+    dirty = false;
+    showSaveModal = false;
+    showStatus('Proyecto guardado (.hl1proj)');
+  }
+
+  function openSaveModal() {
+    showSaveModal = true;
   }
 
   async function loadProject(event: Event) {
@@ -666,6 +701,7 @@
       pose = Object.fromEntries(loaded.joints.map((j) => [j.id, j.value]));
       selected = null;
       time = 0;
+      dirty = false;
       stop();
       showStatus('Proyecto cargado');
       requestAnimationFrame(() => viewport?.fitView());
@@ -690,6 +726,7 @@
     pose = {};
     selected = null;
     time = 0;
+    dirty = false;
     stop();
     showStatus('Proyecto nuevo');
   }
@@ -731,8 +768,123 @@
     const csv = rows
       .map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(','))
       .join('\n');
-    downloadText('HL1_BOM.csv', csv, 'text/csv');
+    downloadText('RoboBench_BOM.csv', csv, 'text/csv');
     showStatus('BOM exportado');
+  }
+
+  function addCustomPrinter(profile: PrinterProfile) {
+    printers = [...printers, profile];
+    saveCustomPrinters(printers);
+    selectedPrinterId = profile.id;
+    showStatus(`Impresora agregada: ${profile.name}`);
+  }
+
+  function updatePrinterProfile(patch: Partial<PrinterProfile>) {
+    printers = printers.map((p) =>
+      p.id === selectedPrinterId ? { ...p, ...patch } : p,
+    );
+    saveCustomPrinters(printers);
+    if (gcodeSource === 'auto' && mode === 'fabrication') {
+      sliceProjectToGcode(true);
+    }
+  }
+
+  function updatePrintSettings(patch: Partial<PrintSettings>) {
+    printSettings = { ...printSettings, ...patch };
+    if (gcodeSource === 'auto' && mode === 'fabrication') {
+      sliceProjectToGcode(true);
+    }
+  }
+
+  function sliceProjectToGcode(silent = false) {
+    if (!project.parts.length) {
+      if (!silent) showStatus('Importa al menos un STL primero');
+      return;
+    }
+    stopGcodePlay();
+    const { parsed, gcodeText } = slicePartsToGcode(
+      project.parts,
+      activePrinter,
+      printSettings,
+    );
+    gcode = parsed;
+    gcodeRawText = gcodeText;
+    gcodeSource = 'auto';
+    gcodeStep = parsed.segments.length;
+    if (!silent) {
+      showStatus(`STL laminado: ${parsed.stats.layerCount} capas`);
+    }
+  }
+
+  function downloadCurrentGcode() {
+    if (!gcode || !gcodeRawText) return;
+    downloadText(gcode.fileName || 'RoboBench_modelo.gcode', gcodeRawText);
+    showStatus(`G-code descargado: ${gcode.fileName}`);
+  }
+
+  async function loadGcodeFile(file: File) {
+    try {
+      stopGcodePlay();
+      const text = await file.text();
+      const parsed = parseGcode(text, file.name);
+      gcode = parsed;
+      gcodeRawText = text;
+      gcodeSource = 'file';
+      gcodeStep = parsed.segments.length;
+      showStatus(`G-code cargado: ${file.name} (${parsed.stats.layerCount} capas)`);
+    } catch (err) {
+      showStatus(err instanceof Error ? err.message : 'No se pudo leer el G-code');
+    }
+  }
+
+  function clearGcode() {
+    stopGcodePlay();
+    gcode = null;
+    gcodeRawText = '';
+    gcodeSource = null;
+    gcodeStep = 0;
+    showStatus('G-code limpiado');
+  }
+
+  $effect(() => {
+    if (mode === 'fabrication' && project.parts.length > 0 && gcodeSource === null) {
+      sliceProjectToGcode(true);
+    }
+  });
+
+  function setGcodeStep(step: number) {
+    if (!gcode) return;
+    gcodeStep = Math.max(0, Math.min(gcode.segments.length, step));
+  }
+
+  function stopGcodePlay() {
+    gcodePlaying = false;
+    if (gcodeRaf) {
+      cancelAnimationFrame(gcodeRaf);
+      gcodeRaf = 0;
+    }
+  }
+
+  function toggleGcodePlay() {
+    if (!gcode || gcode.segments.length === 0) return;
+    if (gcodePlaying) {
+      stopGcodePlay();
+      return;
+    }
+    if (gcodeStep >= gcode.segments.length) gcodeStep = 0;
+    gcodePlaying = true;
+    const tick = () => {
+      if (!gcodePlaying || !gcode) return;
+      const next = gcodeStep + Math.max(1, Math.round(gcodeSpeed));
+      if (next >= gcode.segments.length) {
+        gcodeStep = gcode.segments.length;
+        stopGcodePlay();
+        return;
+      }
+      gcodeStep = next;
+      gcodeRaf = requestAnimationFrame(tick);
+    };
+    gcodeRaf = requestAnimationFrame(tick);
   }
 
   function handleKeys(event: KeyboardEvent) {
@@ -776,7 +928,9 @@
     if (event.key.toLowerCase() === 'f') return viewport?.fitView();
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
       event.preventDefault();
-      return saveProject();
+      if (showSaveModal) saveProject();
+      else openSaveModal();
+      return;
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') {
       event.preventDefault();
@@ -794,7 +948,7 @@
   }
 </script>
 
-<div class="app">
+<div class="app" class:timeline-collapsed={timelineCollapsed || mode !== 'system'}>
   <!-- Full-Bleed 3D Viewport (L1) -->
   <main
     class="stage-full"
@@ -814,11 +968,15 @@
       wires={project.wires}
       {selected}
       {pivotPick}
+      fabricationMode={mode === 'fabrication'}
+      printer={activePrinter}
+      {gcode}
+      {gcodeStep}
       onselect={select}
       onpivot={onPivotPick}
     />
 
-    {#if isEmpty}
+    {#if isEmpty && mode !== 'fabrication'}
       <div class="drop">
         <Icon name="cube" size={30} />
         <strong>Arrastra tus STL aquí</strong>
@@ -832,7 +990,7 @@
   <header class="hud-top">
     <div class="capsule cap-brand">
       <span class="dot" aria-hidden="true"></span>
-      <span class="monogram">HL1</span>
+      <span class="monogram" title="RoboBench">RB</span>
       <input
         class="proj-input"
         bind:value={project.name}
@@ -862,8 +1020,8 @@
       <button class="ghost small" onclick={() => projectInput.click()} title="Abrir .hl1proj (Ctrl/Cmd+O)">
         <Icon name="folder" size={13} /> <span class="lbl">Abrir</span>
       </button>
-      <button class="primary small" onclick={saveProject} title="Guardar proyecto (Ctrl/Cmd+S)">
-        <Icon name="save" size={13} /> <span class="lbl">Guardar</span>
+      <button class={dirty ? 'primary small' : 'ghost small'} onclick={openSaveModal} title="Guardar proyecto (Ctrl/Cmd+S)">
+        <Icon name="save" size={13} /> <span class="lbl">Guardar{dirty ? ' •' : ''}</span>
       </button>
       <button class="ghost small" onclick={newProject} title="Nuevo proyecto">
         <Icon name="plus" size={13} />
@@ -1196,6 +1354,24 @@
                 {/each}
               {/if}
             </div>
+            <div class="section">
+              <div class="panel-head"><span class="panel-title">Movimiento y programa</span><span class="kind">{project.sequence.length} claves</span></div>
+              <div class="data">
+                <span>Duración</span><b>{duration.toFixed(2)} s</b>
+                <span>Loop</span><b>{loop ? 'activo' : 'desactivado'}</b>
+                <span>Auto-key</span><b>{autoKey ? 'activo' : 'manual'}</b>
+              </div>
+              {#if project.joints.length}
+                <div class="subhead">Grabar clave en {time.toFixed(2)}s</div>
+                <div class="stack">
+                  {#each project.joints as joint}
+                    <button class="ghost small" onclick={() => addKeyframe(joint.id, time)}>
+                      <Icon name="plus" size={12} /> Clave {joint.name} ({(pose[joint.id] ?? joint.value).toFixed(0)}°)
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
           {:else if mode === 'electronics'}
             {#if selectedComponent}
               <div class="section">
@@ -1255,60 +1431,36 @@
                 {/each}
               {/if}
             </div>
-          {:else if mode === 'program'}
-            <div class="section">
-              <div class="panel-head"><span class="panel-title">Programa</span><span class="kind">{project.sequence.length} claves</span></div>
-              <p class="muted">Usa el <b>timeline inferior</b> para mover el playhead, arrastrar diamantes o activar <b>Auto-key</b>. Cambia a vista <b>Tabla</b> si prefieres editar números exactos.</p>
-              <div class="data">
-                <span>Duración</span><b>{duration.toFixed(2)} s</b>
-                <span>Loop</span><b>{loop ? 'activo' : 'desactivado'}</b>
-                <span>Auto-key</span><b>{autoKey ? 'activo' : 'manual'}</b>
-              </div>
-              {#if project.joints.length}
-                <div class="subhead">Atajo rápido</div>
-                <div class="stack">
-                  {#each project.joints as joint}
-                    <button class="ghost small" onclick={() => addKeyframe(joint.id, time)}>
-                      <Icon name="plus" size={12} /> Clave {joint.name} @ {time.toFixed(2)}s ({(pose[joint.id] ?? joint.value).toFixed(0)}°)
-                    </button>
-                  {/each}
-                </div>
-              {/if}
-            </div>
           {:else}
-            <div class="section">
-              <div class="panel-head"><span class="panel-title">Fabricación</span><span class="kind">BOM</span></div>
-              <table class="bom">
-                <thead><tr><th>Elemento</th><th>Tipo</th><th class="num">Masa</th></tr></thead>
-                <tbody>
-                  {#each project.parts as part}
-                    <tr><td>{part.name}</td><td>{materialById(part.material).name}</td><td class="num">{massG(part).toFixed(1)} g</td></tr>
-                  {/each}
-                  {#each project.components as component}
-                    <tr><td>{component.name}</td><td>componente</td><td class="num">{(component.props.massG ?? 0).toFixed(1)} g</td></tr>
-                  {/each}
-                </tbody>
-              </table>
-              <div class="data">
-                <span>Masa total</span><b>{totalMass.toFixed(1)} g</b>
-                <span>Piezas</span><b>{project.parts.length}</b>
-                <span>Componentes</span><b>{project.components.length}</b>
-              </div>
-              <div class="stack">
-                <button class="primary small" onclick={exportBom}><Icon name="save" size={12} /> Exportar BOM CSV</button>
-                <button class="ghost small" onclick={() => exportStl('assembly')} disabled={!project.parts.length}><Icon name="save" size={12} /> Exportar ensamble STL</button>
-                <button class="ghost small" onclick={() => exportStl('selected')} disabled={selected?.type !== 'part'}><Icon name="save" size={12} /> Exportar pieza STL</button>
-                <button class="ghost small" onclick={screenshot}><Icon name="save" size={12} /> Captura PNG</button>
-              </div>
-              <p class="note">Anet ET4 / Cura / capa 0,2 mm / 3 paredes / 25 % relleno.</p>
-            </div>
+            <FabricationPanel
+              parts={project.parts}
+              components={project.components}
+              {selected}
+              {totalMass}
+              {printers}
+              {selectedPrinterId}
+              {printSettings}
+              {gcode}
+              {gcodeSource}
+              {gcodeStep}
+              {gcodePlaying}
+              {gcodeSpeed}
+              onSelectPrinter={(id) => (selectedPrinterId = id)}
+              onAddPrinter={addCustomPrinter}
+              onUpdatePrinter={updatePrinterProfile}
+              onUpdatePrintSettings={updatePrintSettings}
+              onSliceProject={() => sliceProjectToGcode(false)}
+              onDownloadGcode={downloadCurrentGcode}
+              onLoadGcode={loadGcodeFile}
+              onClearGcode={clearGcode}
+              onStepChange={setGcodeStep}
+              onTogglePlay={toggleGcodePlay}
+              onSpeedChange={(s) => (gcodeSpeed = s)}
+              onExportBom={exportBom}
+              onExportStl={exportStl}
+              onScreenshot={screenshot}
+            />
           {/if}
-
-          <div class="section project-section">
-            <div class="panel-head"><span class="panel-title">Proyecto</span><span class="kind">.hl1proj</span></div>
-            <label class="field">Autor <input bind:value={project.author} placeholder="tu nombre" /></label>
-            <label class="field">Notas <textarea bind:value={project.notes} rows="2"></textarea></label>
-          </div>
         </div>
       </div>
     {/if}
@@ -1326,28 +1478,30 @@
 
   <!-- Bottom Floating Capsule: Timeline + Integrated Status (F0-53) -->
   <div class="hud-bottom">
-    <TimelinePanel
-      joints={project.joints}
-      sequence={project.sequence}
-      {pose}
-      selectedJointId={selectedJoint?.id ?? null}
-      {time}
-      {duration}
-      {playing}
-      {loop}
-      {autoKey}
-      collapsed={timelineCollapsed}
-      onPlayToggle={() => (playing ? stop() : play())}
-      onLoopToggle={() => (loop = !loop)}
-      onAutoKeyToggle={() => (autoKey = !autoKey)}
-      onScrub={scrub}
-      onAddKeyframe={addKeyframe}
-      onMoveKeyframe={moveKeyframe}
-      onUpdateKeyframe={updateKeyframe}
-      onDeleteKeyframe={deleteKeyframe}
-      onSetJointValue={setJointValue}
-      onToggleCollapse={() => (timelineCollapsed = !timelineCollapsed)}
-    />
+    {#if mode === 'system'}
+      <TimelinePanel
+        joints={project.joints}
+        sequence={project.sequence}
+        {pose}
+        selectedJointId={selectedJoint?.id ?? null}
+        {time}
+        {duration}
+        {playing}
+        {loop}
+        {autoKey}
+        collapsed={timelineCollapsed}
+        onPlayToggle={() => (playing ? stop() : play())}
+        onLoopToggle={() => (loop = !loop)}
+        onAutoKeyToggle={() => (autoKey = !autoKey)}
+        onScrub={scrub}
+        onAddKeyframe={addKeyframe}
+        onMoveKeyframe={moveKeyframe}
+        onUpdateKeyframe={updateKeyframe}
+        onDeleteKeyframe={deleteKeyframe}
+        onSetJointValue={setJointValue}
+        onToggleCollapse={() => (timelineCollapsed = !timelineCollapsed)}
+      />
+    {/if}
     <div class="mini-status">
       <span>mm · Z arriba</span>
       <span>{project.parts.length} piezas · {project.joints.length} joints</span>
@@ -1357,6 +1511,41 @@
     </div>
   </div>
 </div>
+
+{#if showSaveModal}
+  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" role="presentation" onclick={() => (showSaveModal = false)}>
+    <div class="modal save-modal" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="save-title" onclick={(e) => e.stopPropagation()}>
+      <div class="modal-head">
+        <h2 id="save-title">Guardar proyecto (.hl1proj)</h2>
+        <button class="icon-btn" onclick={() => (showSaveModal = false)} aria-label="Cerrar"><Icon name="close" size={14} /></button>
+      </div>
+      <form onsubmit={(e) => { e.preventDefault(); saveProject(); }}>
+        <label class="field">
+          Nombre del proyecto
+          <input bind:value={project.name} placeholder="RoboBench — Mi robot" required />
+        </label>
+        <label class="field">
+          Autor
+          <input bind:value={project.author} placeholder="tu nombre o equipo" />
+        </label>
+        <label class="field">
+          Notas técnicas
+          <textarea bind:value={project.notes} rows="3" placeholder="Supuestos, tolerancias, versión de firmware o impresora..."></textarea>
+        </label>
+        <div class="data">
+          <span>Contenido</span><b>{project.parts.length} piezas · {project.joints.length} joints · {project.components.length} comp.</b>
+          <span>Masa estimada</span><b>{totalMass.toFixed(1)} g</b>
+          <span>Impresora activa</span><b>{activePrinter.name}</b>
+        </div>
+        <div class="row-actions modal-actions">
+          <button type="button" class="ghost small" onclick={() => (showSaveModal = false)}>Cancelar</button>
+          <button type="submit" class="primary small"><Icon name="save" size={12} /> Descargar .hl1proj</button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
 
 {#if showHelp}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
@@ -1718,7 +1907,11 @@
     z-index: 16;
     display: flex;
     flex-direction: column;
-    max-height: calc(100vh - 224px);
+    max-height: calc(100vh - 160px);
+  }
+  .app.timeline-collapsed .hud-left,
+  .app.timeline-collapsed .hud-right {
+    max-height: calc(100vh - 102px);
   }
   .hud-left { left: 10px; width: var(--left-w); }
   .hud-right { right: 10px; width: var(--right-w); }
@@ -1963,9 +2156,7 @@
     font-size: 11.5px;
   }
   table { width: 100%; border-collapse: collapse; font-size: 11px; }
-  th, td { text-align: left; padding: 3px 3px; border-bottom: 1px solid var(--rule); }
-  th { color: var(--muted); font-weight: 500; font-size: 10px; }
-  td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+  td { text-align: left; padding: 3px 3px; border-bottom: 1px solid var(--rule); }
   .library-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
   .library-grid button {
     justify-content: flex-start;
@@ -2033,19 +2224,30 @@
   .hud-bottom {
     position: absolute;
     bottom: 10px;
-    left: 10px;
-    right: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: clamp(480px, 58vw, 860px);
+    max-width: calc(100vw - 20px);
     z-index: 18;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    align-items: center;
+    gap: 5px;
+    pointer-events: none;
+  }
+  .hud-bottom > :global(*) {
+    pointer-events: auto;
+    width: 100%;
   }
   .mini-status {
+    width: fit-content;
+    max-width: 100%;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 2px 10px;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 3px 12px;
     font: 10px var(--mono);
     color: var(--muted);
     background: var(--panel-float);
@@ -2078,6 +2280,15 @@
     justify-content: space-between;
     padding: 8px 10px;
     border-bottom: 1px solid var(--rule);
+  }
+  .save-modal form {
+    padding: 4px 12px 12px;
+    display: grid;
+    gap: 6px;
+  }
+  .modal-actions {
+    justify-content: flex-end;
+    margin-top: 8px;
   }
   .modal-head h2 { font-size: 13px; margin: 0; font-weight: 600; }
   .shortcuts td { padding: 6px 10px; border-bottom: 1px solid var(--rule); font-size: 11.5px; }

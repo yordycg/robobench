@@ -128,7 +128,7 @@ function sanitizeKeyframe(raw: unknown): Keyframe {
 export function createProject(): Project {
   return {
     version: 2,
-    name: 'HL1 · ensamble',
+    name: 'RoboBench · proyecto',
     author: '',
     notes: '',
     parts: [],
@@ -189,7 +189,7 @@ export function base64ToArrayBuffer(base64: string): ArrayBuffer {
 }
 
 export function safeFileName(name: string): string {
-  const base = name.trim() || 'HL1_proyecto';
+  const base = name.trim() || 'RoboBench_proyecto';
   return base.replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/_+/g, '_');
 }
 
