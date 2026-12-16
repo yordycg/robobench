@@ -6,7 +6,9 @@
     <meta name="theme-color" content="#0b1220" />
     <script>
       try {
-        if (localStorage.getItem('hl1_theme') === 'dark') {
+        if (
+          (localStorage.getItem('robobench_theme') ?? localStorage.getItem('hl1_theme')) === 'dark'
+        ) {
           document.documentElement.dataset.theme = 'dark';
         }
       } catch {

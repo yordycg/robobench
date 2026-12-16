@@ -1,211 +1,158 @@
-# RoboBench — mesa de trabajo para ensambles robóticos
+# RoboBench
 
-> **Qué es:** una plataforma offline para importar STL de cualquier proyecto robótico, analizarlos, ensamblarlos con joints, agregar electrónica 3D, conectar cables, reproducir una secuencia de movimiento y preparar la fabricación (BOM, STL, impresora 3D y G-code). No está atada a un pie, un dedo ni a un modelo de ejemplo.
->
-> **Qué no es:** un CAD paramétrico, un ECAD ni un simulador de firmware. La geometría se modela en `build123d`/FreeCAD; el PCB en KiCad; el firmware real en Arduino/Wokwi. RoboBench integra, valida y visualiza.
+**Mesa de trabajo offline para ensamblar, entender y fabricar mecanismos robóticos.** Importa piezas STL, asígnales articulaciones, conecta la electrónica, reproduce un movimiento y prepara la impresión 3D — todo en tu equipo, sin cuentas y sin subir archivos.
 
-## Abrir sin comandos
+[![Última versión](https://img.shields.io/github/v/release/yordycg/robobench?label=release)](https://github.com/yordycg/robobench/releases/latest)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-informational.svg)](LICENSE)
 
-Doble clic en [`RoboBench.html`](RoboBench.html). Es un solo archivo offline: JS, CSS y fuentes embebidas. No necesita servidor, `npm` ni internet. Se importan los STL desde el disco.
+![RoboBench mostrando el ejemplo guiado](docs/screenshots/robobench.png)
 
-La cabecera tiene **tema claro/oscuro**. El proyecto se **autoguarda** en el navegador (localStorage) y se restaura al volver a abrir; conviene guardar el `.hl1proj` para compartirlo.
+## Descargar y abrir (sin saber Git)
 
-## Inicio rápido
+### Windows 10/11 (64 bits)
 
-1. Sin piezas cargadas, el visor ofrece tres caminos: **Cargar ejemplo guiado**, **Importar STL** o **Abrir Prompt Kit (crear con IA)**.
-2. El **ejemplo guiado** trae 2 piezas, 1 joint, servo MG996R, Arduino, fuente externa, fusible, interruptor, cables y una secuencia de 3 s para probar la app en un clic.
-3. El botón **Prompt Kit** de la cabecera genera e importa JSON hechos con IA (ver abajo).
-4. El botón **?** abre la ayuda con pestañas **Primeros pasos**, **Conceptos básicos** y **Atajos**.
+Elige una opción en la [página de releases](https://github.com/yordycg/robobench/releases/latest):
 
-## Prompt Kit
-
-Cuatro pestañas con campos rápidos, botón **Copiar prompt** y **Pegar / Importar JSON**:
-
-| Pestaña | Prompt | JSON que importa |
+| Opción | Archivo | Ideal si… |
 |---|---|---|
-| **Modelo** | Pide piezas en mm, Z arriba, malla cerrada y un STL por eslabón móvil | `assembly.json` con partes, materiales, transformaciones y joints |
-| **Electricidad** | Restringe a los 7 componentes y pines reales de RoboBench | `electronics.json` con `components` y `wires` |
-| **Sistema** | Pide la relación pieza ↔ joint ↔ servo y los keyframes | `system.json` con `keyframes` (`time`, `jointId`, `value`) |
-| **Impresoras** | Convierte un nombre o ficha técnica en un perfil de impresora | `printer.json` guardado en la librería local |
+| **Instalador** | [RoboBench_setup_x64.exe](https://github.com/yordycg/robobench/releases/latest/download/RoboBench_setup_x64.exe) | Quieres RoboBench en el menú Inicio y en el escritorio. |
+| **Instalador MSI** | [RoboBench_x64.msi](https://github.com/yordycg/robobench/releases/latest/download/RoboBench_x64.msi) | Administras equipos con Windows Installer. |
+| **Portable** | [RoboBench.html](https://github.com/yordycg/robobench/releases/latest/download/RoboBench.html) | No quieres instalar nada: descarga y haz doble clic. |
 
-### Contratos JSON
+> **Nota sobre Windows:** los instaladores de esta versión **no tienen firma de código comercial**, así que SmartScreen puede mostrar “Windows protegió tu PC”. Solo continúa si descargaste el archivo desde este repositorio oficial (`yordycg/robobench`). El HTML portable funciona igual en Chrome, Edge o Firefox, con o sin internet.
+>
+> **Linux** todavía no tiene instalador nativo; está en el [roadmap](ROADMAP.md). Mientras tanto puedes usar `RoboBench.html` en cualquier navegador.
 
-**`assembly.json`** — se aplica a las piezas que coincidan por `id`, `file` o `name`; si faltan STL, queda pendiente y se aplica al importarlos.
+### Primeros 3 minutos
 
-```json
-{
-  "name": "Mecanismo",
-  "notes": "supuestos",
-  "parts": [
-    { "id": "base", "file": "base.stl", "name": "Base", "material": "pla",
-      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } }
-  ],
-  "joints": [
-    { "id": "j1", "name": "Hombro", "part": "base", "parent": null,
-      "pivot": [0, 0, 40], "axis": "y", "min": -60, "max": 90, "value": 0 }
-  ]
-}
-```
+1. Abre RoboBench. Si no tienes archivos propios, pulsa **Cargar ejemplo guiado**: trae 2 piezas, 1 joint, servo MG996R, Arduino, fuente externa, fusible, interruptor, cables y una secuencia de 3 s.
+2. Revisa las piezas en el panel izquierdo y el inspector derecho: material, escala, posición y masa.
+3. Pulsa **Sistema** arriba y luego **Play** en la barra inferior para ver moverse el mecanismo.
+4. Entra a **Fabricación** para ver si las piezas caben en tu impresora, laminar a G-code o exportar BOM/STL.
+5. Guarda tu proyecto con **Guardar** (`.roboproj`) o pulsa **?** en la cabecera para ver la ayuda completa.
 
-Materiales: `pla`, `petg`, `tpu`, `pvc`, `steel`, `aluminum`. Pivotes en coordenadas del mundo en reposo; ángulos en grados.
+### ¿Quieres crear las piezas con IA?
 
-**`electronics.json`** — referencia pines como `idComponente:pin`; reemplaza la electrónica actual.
+1. Pulsa **Prompt Kit** en la cabecera.
+2. Elige una pestaña — **Modelo**, **Electricidad**, **Sistema** o **Impresoras** —, completa el campo opcional y pulsa **Copiar prompt**.
+3. Pega el prompt en ChatGPT, Claude, Gemini o tu IA preferida.
+4. Copia el bloque JSON de la respuesta y pégalo en **Pegar / Importar JSON** dentro de la misma pestaña.
+5. Para **Modelo**, importa primero los `.stl` que generó la IA y luego pega `assembly.json`; si faltan STL, el ensamblaje queda pendiente y se aplica solo al importarlos.
 
-```json
-{
-  "components": [
-    { "id": "uno", "kind": "arduino_uno", "position": [-55, 60, 40] },
-    { "id": "servo1", "kind": "servo_mg996", "position": [35, -30, 35] },
-    { "id": "power", "kind": "power_5v", "props": { "voltage": 6, "currentA": 3 } }
-  ],
-  "wires": [
-    { "a": "power:v+", "b": "servo1:v+", "net": "v+" },
-    { "a": "servo1:gnd", "b": "power:v-", "net": "gnd" }
-  ]
-}
-```
+Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-guide.md).
 
-Kinds y pines: `arduino_uno` (`5v`, `gnd`, `d9`, `d10`, `d11`), `servo_mg996`/`servo_mg90` (`sig`, `v+`, `gnd`), `power_5v` (`v+`, `v-`), `fuse` (`a`, `b`), `switch` (`a`, `b`), `sensor_pot` (`v+`, `gnd`, `sig`).
+## Qué es
 
-**`system.json`** — reemplaza la secuencia de keyframes; `jointId` puede ser el id o el nombre de un joint existente.
+- Un **visor y ensamblador genérico de STL**: sirve para un brazo, una pinza, una pata, un mecanismo de cualquier proyecto.
+- Una **herramienta de análisis de malla**: volumen, área, caja envolvente, centro de masa aproximado, malla cerrada y masa según material/densidad.
+- Un **editor de articulaciones**: joints de revolución con pieza padre, pivote en coordenadas del mundo, eje X/Y/Z, rango mín/máx y clave de ángulo.
+- Una **maqueta electrónica 3D**: componentes con pines (potencia, GND, señal, PWM), cables por red y chequeo de alimentación.
+- Un **simulador de comportamiento**: timeline con keyframes, reproducción, loop y auto-key.
+- Un **taller de fabricación**: perfiles de impresora 3D, validación de volumen de cama, laminado aproximado STL → G-code, visor de G-code por capas, BOM CSV, exportación STL y captura PNG.
 
-```json
-{
-  "name": "Secuencia",
-  "notes": "ida y vuelta",
-  "keyframes": [
-    { "time": 0, "jointId": "j1", "value": 0 },
-    { "time": 1, "jointId": "j1", "value": 45 }
-  ]
-}
-```
+## Qué no es
 
-**`printer.json`** — perfil local de impresora 3D.
+- No es un CAD paramétrico: no edita geometría; importa STL y transforma piezas. Modela en `build123d`, FreeCAD, Fusion u otro CAD.
+- No es un ECAD: no diseña PCB ni ejecuta ERC/DRC. La electrónica es componente + pin + red.
+- No es un simulador de firmware: los keyframes simulan movimiento; no ejecutan Arduino.
+- No es un laminador de producción: el G-code es aproximado para validar el flujo; para imprimir en serio usa Cura, PrusaSlicer u OrcaSlicer.
+- No tiene backend ni cuentas: cada proyecto es un archivo `.roboproj` y el autoguardado vive en tu navegador.
 
-```json
-{
-  "name": "Prusa MK4S",
-  "kinematics": "cartesiana-bed-slinger",
-  "buildVolumeMm": [250, 210, 220],
-  "frameMm": [500, 430, 470],
-  "nozzleMm": 0.4,
-  "maxNozzleC": 300,
-  "maxBedC": 120,
-  "maxSpeedMmS": 300,
-  "notes": "datos de ficha"
-}
-```
+## Funciones
 
-Cinemáticas válidas: `cartesiana-bed-slinger` (alias `cartesian-bed-slinger`), `corexy`, `cantilever`.
-
-## Modos
-
-| Modo | Qué hace |
+| Modo | Para qué sirve |
 |---|---|
-| **Modelo** | Piezas, análisis, transformación, material y joints. |
-| **Electrónica** | Librería de componentes, inspector, cables y chequeo de potencia. |
-| **Sistema** | Vista integrada de mecánica, electrónica y cables, timeline por joint y reproducción. |
-| **Fabricación** | Perfiles de impresora, validación de cama, parámetros de impresión, laminado aproximado a G-code, visor/scrubber de G-code, BOM, STL y captura. |
+| **Modelo** | Importar STL (drag & drop o botón), analizar, escalar, cambiar material/color y crear joints. |
+| **Electrónica** | Agregar Arduino UNO, servos MG996R/MG90S, fuente 5–6 V, fusible, interruptor y potenciómetro; conectar cables y ver chequeos. |
+| **Sistema** | Vista integrada de mecánica + electrónica + cables, con timeline por joint, keyframes y reproducción. |
+| **Fabricación** | Perfiles de impresora, validación de cama, parámetros de impresión, G-code, BOM, STL y captura. |
 
-## Qué analiza de verdad
+Detalles que conviene conocer:
 
-Un STL es una malla, no un sólido paramétrico. RoboBench calcula:
+- **Ejemplo guiado embebido** para probar sin tener archivos propios.
+- **Deshacer / rehacer** con historial y aviso con botón **Deshacer**.
+- **Tema claro / oscuro** persistente.
+- **Autoguardado** en el navegador; sigue disponible al recargar.
+- **Ayuda en pestañas**: Primeros pasos, Conceptos básicos y Atajos.
+- **Proyectos `.roboproj`** autocontenidos (los STL viajan en base64 dentro del JSON). Se pueden abrir proyectos antiguos `.hl1proj`.
+- **Importación validada**: los JSON del Prompt Kit se rechazan con un mensaje claro si tienen un componente, pin o joint inexistente.
 
-- volumen, área, número de triángulos y bbox;
-- centro de masa aproximado por tetraedros;
-- si la malla es cerrada (aristas compartidas por dos caras);
-- masa si defines material y densidad.
+## Privacidad y offline
 
-No infiere agujeros, rodamientos, tolerancias, ejes de articulación ni la función de una pieza. Eso se define con el usuario o viene del CAD. Si la malla está abierta, el volumen y la masa se marcan como aproximados.
+- La app **no envía datos** a ningún servidor: no hay cuentas, analítica ni telemetría.
+- El proyecto se guarda en `localStorage` de tu navegador y en archivos `.roboproj` que tú controlas.
+- El **Prompt Kit** solo copia texto al portapapeles; tú decides en qué IA pegarlo. No pegues información confidencial, datos personales ni material con derechos de autor en servicios de IA que puedan entrenar con tus datos.
+- El archivo `RoboBench.html` incluye JS, CSS y fuentes: funciona con doble clic y sin internet.
 
-## Electrónica
+## Para desarrolladores
 
-Se modela a nivel **componente + pin + red**, no a nivel de PCB:
-
-- componentes con envolvente 3D y pines (potencia, GND, señal, PWM);
-- cables como curvas entre pines;
-- chequeo de potencia: servo alimentado desde el 5 V del Arduino, servo sin fuente externa, GND no común, consumo estimado vs. fuente y continuidad de fusible/interruptor en serie.
-
-KiCad se puede integrar más adelante vía netlist/STEP; esta versión no edita ERC/DRC.
-
-## Programa
-
-Los keyframes son una **simulación de comportamiento**, no firmware:
-
-- cada fila es tiempo + joint + valor;
-- El timeline (playhead, scrubbing, diamantes arrastrables, `Play/Loop`, `+ Keyframe`, `Auto-key` y vista tabla) interpola y mueve el mecanismo y los cables;
-- para ejecutar Arduino real, una versión futura integrará AVR8js o Wokwi.
-
-## Fabricación
-
-- Catálogo base de impresoras: Anet ET4 Pro, Creality Ender 3, Bambu Lab A1 Mini y CoreXY 250; se pueden crear o importar perfiles propios y quedan en localStorage.
-- Validación de cama por pieza (`Cabe`, `Rotar 90°`, `Excede`).
-- Laminado aproximado STL → G-code con filamento, capa, relleno, velocidad y temperaturas; también carga y reproduce `.gcode` externo por capas.
-- BOM CSV, exportación de ensamble/pieza STL y captura PNG.
-
-## Proyecto `.hl1proj`
-
-JSON v2 con:
-
-- piezas: STL en base64, material, densidad, transformación y métricas;
-- joints: pieza, padre, pivote, eje, límites y valor;
-- componentes, cables y red;
-- secuencia de keyframes;
-- nombre, autor y notas.
-
-Es autocontenido: los STL viajan dentro del proyecto.
-
-## Comandos
+Requisitos: **Node.js 22 LTS** (o 20.19+) y npm. Para la app de escritorio, Rust y Tauri v2 (ver más abajo).
 
 ```bash
-cd platform
-npm install
+git clone https://github.com/yordycg/robobench.git
+cd robobench
+npm ci
 npm run dev          # http://localhost:5173
-npm run build        # dist/ estático
-npm run build:single # regenera RoboBench.html
-npm run preview      # sirve dist/
 npm test             # Vitest
 npm run check        # svelte-check
-npm run test:e2e     # smoke test con Chromium (preview corriendo)
+npm run build        # dist/ estático
+npm run build:single # regenera RoboBench.html (un solo archivo offline)
 ```
 
-## Límites de esta versión
+Smoke test de interfaz (requiere el preview corriendo y Chromium/Chrome):
 
-- No edita geometría paramétrica: importa STL y transforma.
-- El laminado y el G-code son aproximados para validar el flujo, no reemplazan a Cura/PrusaSlicer.
-- No ejecuta Arduino: la secuencia es de comportamiento.
-- No hay física/URDF ni colisiones.
-- No hay backend ni cuentas: cada proyecto es un archivo.
-- Los joints son manuales; no se detectan ejes automáticamente.
-- Las masas de componentes son estimadas y editables; las piezas usan material/densidad.
+```bash
+npm run build
+npm run preview -- --host 127.0.0.1 --port 4173
+npm run test:e2e     # en otra terminal; opcional CHROME_PATH=/ruta/a/chrome
+```
 
-## Roadmap
+### App de escritorio (Windows)
 
-1. **v1.3** — repositorio propio `robobench`, docs públicas, instalador Windows (`.exe`/`.msi`) y artifact portable `RoboBench.html`.
-2. **Linux** — AppImage y `.deb` con Tauri v2.
-3. **v2** — importar URDF/netlist KiCad, AVR8js/Wokwi, física, STEP y backend opcional.
+La app de escritorio usa **Tauri v2** y vive en `src-tauri/`. Los builds de Windows se generan en GitHub Actions al publicar un tag `v*` (ver `.github/workflows/release.yml`). En una máquina Windows con Rust:
 
-## Estructura
+```powershell
+npm ci
+npm run tauri:build
+```
+
+### Estructura
 
 ```text
-platform/
-  RoboBench.html              app completa en un archivo (doble clic)
-  src/
-    App.svelte                UI, modos y estado del proyecto
-    lib/WorkbenchViewport.svelte  escena Three.js, joints, componentes, cables, impresora y G-code
-    lib/model.ts              contrato de datos y librería de componentes
-    lib/analysis.ts           métricas, joints, interpolación y potencia
-    lib/project2.ts           .hl1proj v2
-    lib/contracts.ts          importadores assembly/electronics/system
-    lib/prompts.ts            plantillas del Prompt Kit
-    lib/PromptKitModal.svelte modal del Prompt Kit
-    lib/starter.ts            ejemplo guiado embebido
-    lib/printers.ts           perfiles de impresora y parseo de printer.json
-    lib/gcode.ts              parser y estadísticas de G-code
-    lib/slicer.ts             laminado aproximado STL → G-code
-    lib/electronics3d.ts      mallas 3D de componentes
-    lib/FabricationPanel.svelte  panel de Fabricación
-    lib/TimelinePanel.svelte  timeline por joint
-  scripts/                    copia del HTML único y smoke test
-  tests/                      Vitest (contratos, prompt kit, starter, impresora, G-code...)
+.
+├── index.html                  entrada Vite
+├── RoboBench.html              build único offline (doble clic)
+├── src/
+│   ├── App.svelte              UI, modos, estado del proyecto e importadores
+│   ├── app.css
+│   └── lib/
+│       ├── WorkbenchViewport.svelte  escena Three.js: STL, joints, cables, impresora, G-code
+│       ├── model.ts            contrato de datos y librería de componentes
+│       ├── analysis.ts         métricas, joints, interpolación y chequeo de potencia
+│       ├── project2.ts         proyecto .roboproj v2
+│       ├── contracts.ts        importadores assembly/electronics/system
+│       ├── prompts.ts          plantillas del Prompt Kit
+│       ├── PromptKitModal.svelte
+│       ├── starter.ts          ejemplo guiado embebido
+│       ├── printers.ts         perfiles de impresora y parseo de printer.json
+│       ├── gcode.ts            parser y estadísticas de G-code
+│       ├── slicer.ts           laminado aproximado STL → G-code
+│       ├── electronics3d.ts    mallas 3D de componentes
+│       ├── FabricationPanel.svelte
+│       └── TimelinePanel.svelte
+├── tests/                      Vitest
+├── scripts/                    copia del HTML único y smoke test
+├── docs/                       guía del Prompt Kit, capturas
+├── src-tauri/                  app de escritorio Tauri v2
+└── .github/workflows/          CI y releases (Windows + portable HTML)
 ```
+
+## Documentación
+
+- [`docs/prompts-guide.md`](docs/prompts-guide.md) — cómo usar los 4 prompts con IA y qué espera cada JSON.
+- [`ROADMAP.md`](ROADMAP.md) — próximos pasos, incluyendo Linux nativo.
+- [`LICENSE`](LICENSE) — MIT.
+
+## Licencia
+
+MIT. Puedes usar, modificar y compartir RoboBench, incluyendo proyectos personales o comerciales, conservando el aviso de copyright.

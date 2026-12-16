@@ -194,14 +194,16 @@
 
   onMount(() => {
     try {
-      const savedTheme = localStorage.getItem('hl1_theme');
+      const savedTheme =
+        localStorage.getItem('robobench_theme') ?? localStorage.getItem('hl1_theme');
       if (savedTheme === 'dark' || savedTheme === 'light') theme = savedTheme;
     } catch {
       /* sin persistencia */
     }
     applyTheme(theme);
     try {
-      const raw = localStorage.getItem('hl1_project');
+      const raw =
+        localStorage.getItem('robobench_project') ?? localStorage.getItem('hl1_project');
       if (raw) {
         const restored = parseProject(raw);
         project = restored;
@@ -222,7 +224,7 @@
     if (autosaveTimer) clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
       try {
-        localStorage.setItem('hl1_project', snapshot);
+        localStorage.setItem('robobench_project', snapshot);
       } catch {
         /* cuota llena o file:// sin storage */
       }
@@ -237,7 +239,7 @@
     theme = theme === 'light' ? 'dark' : 'light';
     applyTheme(theme);
     try {
-      localStorage.setItem('hl1_theme', theme);
+      localStorage.setItem('robobench_theme', theme);
     } catch {
       /* sin persistencia */
     }
@@ -847,10 +849,10 @@
   }
 
   function saveProject() {
-    downloadText(`${safeFileName(project.name)}.hl1proj`, serializeProject(project));
+    downloadText(`${safeFileName(project.name)}.roboproj`, serializeProject(project));
     dirty = false;
     showSaveModal = false;
-    showStatus('Proyecto guardado (.hl1proj)');
+    showStatus('Proyecto guardado (.roboproj)');
   }
 
   function openSaveModal() {
@@ -884,6 +886,7 @@
       return;
     }
     try {
+      localStorage.removeItem('robobench_project');
       localStorage.removeItem('hl1_project');
     } catch {
       /* sin storage */
@@ -1205,7 +1208,7 @@
       <button class="ghost small" onclick={() => stlInput.click()} title="Importar STL (Ctrl/Cmd+I)">
         <Icon name="upload" size={13} /> <span class="lbl">STL</span>
       </button>
-      <button class="ghost small" onclick={() => projectInput.click()} title="Abrir .hl1proj (Ctrl/Cmd+O)">
+      <button class="ghost small" onclick={() => projectInput.click()} title="Abrir proyecto .roboproj / .hl1proj (Ctrl/Cmd+O)">
         <Icon name="folder" size={13} /> <span class="lbl">Abrir</span>
       </button>
       <button class={dirty ? 'primary small' : 'ghost small'} onclick={openSaveModal} title="Guardar proyecto (Ctrl/Cmd+S)">
@@ -1223,7 +1226,7 @@
       <button class="ghost small" onclick={() => openHelp('steps')} title="Ayuda y primeros pasos (?)" aria-label="Ayuda">
         <Icon name="help" size={13} />
       </button>
-      <input bind:this={projectInput} type="file" accept=".hl1proj,.json,application/json" hidden onchange={loadProject} />
+      <input bind:this={projectInput} type="file" accept=".roboproj,.hl1proj,.json,application/json" hidden onchange={loadProject} />
       <input bind:this={stlInput} type="file" accept=".stl,model/stl,application/sla" multiple hidden onchange={onStlInput} />
     </div>
   </header>
@@ -1708,7 +1711,7 @@
   <div class="modal-backdrop" role="presentation" onclick={() => (showSaveModal = false)}>
     <div class="modal save-modal" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="save-title" onclick={(e) => e.stopPropagation()}>
       <div class="modal-head">
-        <h2 id="save-title">Guardar proyecto (.hl1proj)</h2>
+        <h2 id="save-title">Guardar proyecto (.roboproj)</h2>
         <button class="icon-btn" onclick={() => (showSaveModal = false)} aria-label="Cerrar"><Icon name="close" size={14} /></button>
       </div>
       <form onsubmit={(e) => { e.preventDefault(); saveProject(); }}>
@@ -1731,7 +1734,7 @@
         </div>
         <div class="row-actions modal-actions">
           <button type="button" class="ghost small" onclick={() => (showSaveModal = false)}>Cancelar</button>
-          <button type="submit" class="primary small"><Icon name="save" size={12} /> Descargar .hl1proj</button>
+          <button type="submit" class="primary small"><Icon name="save" size={12} /> Descargar .roboproj</button>
         </div>
       </form>
     </div>

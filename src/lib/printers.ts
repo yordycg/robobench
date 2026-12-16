@@ -83,12 +83,15 @@ export const BASE_PRINTERS: PrinterProfile[] = [
   },
 ];
 
-const CUSTOM_PRINTERS_KEY = 'hl1.customPrinters.v1';
+const CUSTOM_PRINTERS_KEY = 'robobench.customPrinters.v1';
+const LEGACY_CUSTOM_PRINTERS_KEY = 'hl1.customPrinters.v1';
 
 export function loadCustomPrinters(): PrinterProfile[] {
   try {
     if (typeof localStorage === 'undefined') return [];
-    const raw = localStorage.getItem(CUSTOM_PRINTERS_KEY);
+    const raw =
+      localStorage.getItem(CUSTOM_PRINTERS_KEY) ??
+      localStorage.getItem(LEGACY_CUSTOM_PRINTERS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
