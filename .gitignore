@@ -7,3 +7,12 @@ src-tauri/gen/
 src-tauri/icons/android/
 src-tauri/icons/ios/
 *.log
+
+# Capa local de agentes (nunca versionar)
+.env
+.env.*
+!.env.example
+!*.local.example
+*.local.json
+CLAUDE.local.md
+.claude/settings.local.json
