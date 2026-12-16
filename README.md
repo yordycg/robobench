@@ -74,7 +74,9 @@ Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-
 Detalles que conviene conocer:
 
 - **Ejemplo guiado embebido** para probar sin tener archivos propios.
-- **Paquete real y fiel Módulo E + F** en `examples/modulo-e-f/` (20 STL: pelvis, carcasas de bisagra, unión en U, pines, clips, codo y unión en T, talón, puntera, varilla y tubos; `bundle.json` con receta `geometry.shapes`, 4 joints con grupos rígidos, Arduino Pin ~11 y bus 6V) para probar el flujo completo o generar la geometría solo con el JSON.
+- **Paquete real y fiel Módulo E + F** en `examples/modulo-e-f/` (23 STL: pelvis, brackets de bisagra en el eslabón padre, tambores/pines en el hijo, unión en U, clips, codo y unión en T, talón, puntera, varilla y tubos; `bundle.json` con receta `geometry.shapes`, 4 joints con grupos rígidos, Arduino Pin ~11 y bus 6V) para probar el flujo completo o generar la geometría solo con el JSON.
+- **Articulaciones que no se separan**: bracket en el eslabón padre + tambor/pin en el hijo; los servos de rodilla/tobillo se montan en el joint anterior (`jointId`) y los cables forman un arnés posterior con carriles por red que sigue la pose.
+- **Fabricación por pieza**: las piezas imprimibles se acomodan en filas sobre la cama y el relleno se calcula por pieza, sin cruzar entre ellas.
 - **Prompt Kit 1ª Iteración (Todo en 1)** con `bundle.json`, receta geométrica o STL, plantillas paramétricas base, checklist de progreso y prompt de iteración con contexto + errores.
 - **Deshacer / rehacer** con historial y aviso con botón **Deshacer**.
 - **Tema claro / oscuro** persistente.
@@ -151,7 +153,7 @@ npm run tauri:build
 │       ├── FabricationPanel.svelte
 │       └── TimelinePanel.svelte
 ├── tests/                      Vitest
-├── examples/modulo-e-f/        paquete fiel Módulo E+F (20 STL + bundle.json con receta)
+├── examples/modulo-e-f/        paquete fiel Módulo E+F (23 STL + bundle.json con receta)
 ├── scripts/                    copia del HTML único, ejemplo Módulo E+F y smoke test
 ├── docs/                       guía del Prompt Kit, capturas
 ├── src-tauri/                  app de escritorio Tauri v2

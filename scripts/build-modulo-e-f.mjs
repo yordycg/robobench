@@ -3,8 +3,10 @@
  * a partir de la geometría procedural del visor CAD:
  * - Coordenadas originales en cm (1 u = 10 mm), Y vertical -> RoboBench Z arriba
  *   mediante rotación X +90°: (x, y, z) -> (x, -z, y) * 10 mm.
- * - Un STL por pieza, receta `geometry.shapes` en bundle.json (misma fuente) y
- *   joints con grupos rígidos (`parts: [...]`): tubo + carcasa + clips + pin.
+ * - Articulaciones reales: el soporte/bracket va en el eslabón padre y el tambor
+ *   (drum) gira con el eslabón hijo; los tubos llegan al pivote para no abrirse.
+ * - Un STL por pieza, receta `geometry.shapes` en bundle.json y joints con
+ *   grupos rígidos (`parts`): tubo + tambor + clips + herramientas del eslabón.
  *
  * Uso: node scripts/build-modulo-e-f.mjs
  */
@@ -20,9 +22,7 @@ const outDir = join(here, '..', 'examples', 'modulo-e-f');
 mkdirSync(outDir, { recursive: true });
 
 const round = (n) => Math.round(n * 1000) / 1000;
-// HTML (x, y vertical, z) en cm -> RoboBench (x, y, z) en mm, Z arriba.
 const P = (x, y, z) => [round(x * 10), round(-z * 10), round(y * 10)];
-// Dimensiones de caja HTML (w, h vertical, d) -> RoboBench (x, y, z).
 const D = (w, h, d) => [round(w * 10), round(d * 10), round(h * 10)];
 
 const box = (size, position) => ({ type: 'box', size, position });
@@ -72,10 +72,30 @@ function cylBetween(p1, p2, radius, segments = 20) {
   };
 }
 
-// --- Piezas estáticas (pelvis / Módulo B) ---
+// Bracket de bisagra (lado padre): placa superior + orejas + socket del tubo.
+function revoluteBracketShapes(pivotHtmlY, widthCm = 3.2) {
+  const half = widthCm / 2 - 0.26;
+  return [
+    box(D(widthCm, 0.65, 2.5), P(0, pivotHtmlY + 1.2, 0)),
+    box(D(0.52, 1.9, 2.3), P(-half, pivotHtmlY + 0.3, 0)),
+    box(D(0.52, 1.9, 2.3), P(half, pivotHtmlY + 0.3, 0)),
+    cyl(12.5, 13, P(0, pivotHtmlY - 1.15, 0), 'z'),
+  ];
+}
+
+// Tambor (lado hijo) que gira sobre el pin del bracket.
+const revoluteDrumShapes = (pivotHtmlY, widthCm = 3.2) => [
+  cyl(11, round((widthCm - 1.15) * 10), P(0, pivotHtmlY, 0), 'x'),
+];
+const revolutePinShapes = (pivotHtmlY, widthCm = 3.2) => [
+  cyl(3.4, round((widthCm + 0.5) * 10), P(0, pivotHtmlY, 0), 'x', 16),
+];
+
+// --- Estático: pelvis / Módulo B y bracket de cadera ---
 const pelvisMountShapes = [
   box(D(7.2, 4.0, 1.2), P(-4.5, 45.8, -1.6)),
 ];
+const hipBracketShapes = revoluteBracketShapes(36.5);
 const pelvicElbowShapes = [
   cyl(12.5, 26, P(-1.3, 41.8, 0), 'x'),
   sphere(12.5, P(0, 41.8, 0)),
@@ -83,84 +103,74 @@ const pelvicElbowShapes = [
 ];
 const hipNeckShapes = [cyl(10, 10, P(0, 38.55, 0), 'z')];
 
-// --- Miembro cadera ---
-const thighTubeShapes = [cyl(10, 120, P(0, 28.7, 0), 'z')];
-const hipHousingShapes = [
-  box(D(3.2, 0.65, 2.5), P(0, 37.7, 0)),
-  box(D(0.52, 1.9, 2.3), P(-1.34, 36.8, 0)),
-  box(D(0.52, 1.9, 2.3), P(1.34, 36.8, 0)),
-  cyl(11, 20.5, P(0, 36.5, 0), 'x'),
-  cyl(12.5, 13, P(0, 35.35, 0), 'z'),
-];
-const hipPinShapes = [cyl(3.4, 37, P(0, 36.5, 0), 'x', 16)];
+// --- j_hip: muslo + tambor de cadera + bracket de rodilla ---
+const thighTubeShapes = [cyl(10, 150, P(0, 29.0, 0), 'z')];
+const hipDrumShapes = revoluteDrumShapes(36.5);
+const hipPinShapes = revolutePinShapes(36.5);
 const thighClipsShapes = [
   torus(11.6, 1.8, P(0, 32.0, 0)),
   torus(11.6, 1.8, P(0, 26.0, 0)),
 ];
+const kneeBracketShapes = revoluteBracketShapes(21.5);
+const kneePinShapes = revolutePinShapes(21.5);
 
-// --- Miembro rodilla ---
-const shinTubeShapes = [cyl(10, 120, P(0, 14.0, 0), 'z')];
-const kneeHousingShapes = [
-  box(D(3.2, 0.65, 2.5), P(0, 22.7, 0)),
-  box(D(0.52, 1.9, 2.3), P(-1.34, 21.8, 0)),
-  box(D(0.52, 1.9, 2.3), P(1.34, 21.8, 0)),
-  cyl(11, 20.5, P(0, 21.5, 0), 'x'),
-  cyl(12.5, 13, P(0, 20.35, 0), 'z'),
-];
-const kneePinShapes = [cyl(3.4, 37, P(0, 21.5, 0), 'x', 16)];
+// --- j_knee: tibia + tambor de rodilla + bracket de tobillo ---
+const shinTubeShapes = [cyl(10, 153, P(0, 13.85, 0), 'z')];
+const kneeDrumShapes = revoluteDrumShapes(21.5);
 const shinClipsShapes = [
   torus(11.6, 1.8, P(0, 17.3, 0)),
   torus(11.6, 1.8, P(0, 11.3, 0)),
 ];
+const ankleBracketShapes = revoluteBracketShapes(6.2);
+const anklePinShapes = revolutePinShapes(6.2);
 
-// --- Miembro tobillo / pie (Módulo F) ---
-const ankleHousingShapes = [
-  box(D(3.2, 0.65, 2.5), P(0, 7.4, 0)),
-  box(D(0.52, 1.9, 2.3), P(-1.34, 6.5, 0)),
-  box(D(0.52, 1.9, 2.3), P(1.34, 6.5, 0)),
-  cyl(11, 20.5, P(0, 6.2, 0), 'x'),
-  cyl(12.5, 13, P(0, 5.05, 0), 'z'),
-];
-const anklePinShapes = [cyl(3.4, 37, P(0, 6.2, 0), 'x', 16)];
+// --- j_ankle: pie + tambor de tobillo + bracket en U de puntera ---
+const ankleDrumShapes = revoluteDrumShapes(6.2);
 const footTubeShapes = [cyl(10, 33, P(0, 1.25, -3.65), 'y')];
 const footFittingShapes = [
-  cyl(12.5, 42, P(0, 1.25, 0), 'y'),
-  cyl(12.5, 34, P(0, 2.95, 0), 'z'),
+  cyl(12.5, 54, P(0, 1.25, 0.6), 'y'),
+  cyl(12.5, 50, P(0, 3.75, 0), 'z'),
   sphere(12.5, P(0, 1.25, -5.3)),
   cyl(12.5, 12, P(0, 1.85, -5.3), 'z'),
 ];
 const linkageRodShapes = [
   cylBetween(P(1.65, 5.0, 0.6), P(1.65, 1.8, 3.6), 1.6, 12),
 ];
-
-// --- Miembro puntera ---
-const toeHousingShapes = [
+const toeBracketShapes = [
   box(D(2.8, 1.7, 0.65), P(0, 1.25, 3.2 - 0.85)),
   box(D(0.48, 1.5, 2.1), P(-1.16, 1.25, 3.3)),
   box(D(0.48, 1.5, 2.1), P(1.16, 1.25, 3.3)),
 ];
 const toePinShapes = [cyl(3, 32, P(0, 1.25, 3.6), 'x', 16)];
-const toeTubeShapes = [cyl(10, 38, P(0, 1.25, 5.8), 'y')];
+
+// --- j_toe: nudillo + tubo y tapa de puntera ---
+const toeTubeShapes = [
+  cyl(9, 18, P(0, 1.25, 3.2), 'x'),
+  cyl(10, 38, P(0, 1.25, 5.8), 'y'),
+];
 const toeCapShapes = [cyl(11.25, 8, P(0, 1.25, 7.9), 'y')];
 
 const parts = [
   ['pelvis_mount', 'Pelvis · soporte Arduino', 'pla', [2, 132, 199], pelvisMountShapes],
   ['pelvic_elbow', 'Codo PVC pélvico', 'pvc', [203, 213, 225], pelvicElbowShapes],
   ['hip_neck', 'Cuello PVC cadera', 'pvc', [241, 245, 249], hipNeckShapes],
+  ['hip_bracket', 'Bracket bisagra cadera', 'pla', [6, 182, 212], hipBracketShapes],
   ['thigh_tube', 'Muslo PVC', 'pvc', [241, 245, 249], thighTubeShapes],
-  ['hip_joint_housing', 'Carcasa bisagra cadera', 'pla', [6, 182, 212], hipHousingShapes],
+  ['hip_drum', 'Tambor bisagra cadera', 'pla', [2, 132, 199], hipDrumShapes],
   ['hip_pin', 'Pin bisagra cadera', 'steel', [245, 158, 11], hipPinShapes],
   ['thigh_clips', 'Clips guía-cables muslo', 'pla', [2, 132, 199], thighClipsShapes],
-  ['shin_tube', 'Tibia PVC', 'pvc', [241, 245, 249], shinTubeShapes],
-  ['knee_joint_housing', 'Carcasa bisagra rodilla', 'pla', [6, 182, 212], kneeHousingShapes],
+  ['knee_bracket', 'Bracket bisagra rodilla', 'pla', [6, 182, 212], kneeBracketShapes],
   ['knee_pin', 'Pin bisagra rodilla', 'steel', [245, 158, 11], kneePinShapes],
+  ['shin_tube', 'Tibia PVC', 'pvc', [241, 245, 249], shinTubeShapes],
+  ['knee_drum', 'Tambor bisagra rodilla', 'pla', [2, 132, 199], kneeDrumShapes],
   ['shin_clips', 'Clips guía-cables tibia', 'pla', [2, 132, 199], shinClipsShapes],
-  ['ankle_joint_housing', 'Carcasa bisagra tobillo', 'pla', [6, 182, 212], ankleHousingShapes],
+  ['ankle_bracket', 'Bracket bisagra tobillo', 'pla', [6, 182, 212], ankleBracketShapes],
   ['ankle_pin', 'Pin bisagra tobillo', 'steel', [245, 158, 11], anklePinShapes],
+  ['ankle_drum', 'Tambor bisagra tobillo', 'pla', [2, 132, 199], ankleDrumShapes],
   ['foot_tube', 'Tubo talón PVC', 'pvc', [241, 245, 249], footTubeShapes],
   ['foot_fitting', 'Unión en T y codo pie PVC', 'pvc', [203, 213, 225], footFittingShapes],
   ['linkage_rod', 'Varilla tobillo-puntera', 'aluminum', [16, 185, 129], linkageRodShapes],
-  ['toe_joint_housing', 'Unión en U puntera', 'pla', [6, 182, 212], toeHousingShapes],
+  ['toe_bracket', 'Bracket en U puntera', 'pla', [6, 182, 212], toeBracketShapes],
   ['toe_pin', 'Pin puntera', 'steel', [245, 158, 11], toePinShapes],
   ['toe_tube', 'Tubo puntera PVC', 'pvc', [241, 245, 249], toeTubeShapes],
   ['toe_cap', 'Tapa puntera PVC', 'pvc', [203, 213, 225], toeCapShapes],
@@ -171,19 +181,6 @@ const orientAxis = (geometry, axis) => {
   if (axis === 'z') geometry.rotateX(Math.PI / 2);
   else if (axis === 'x') geometry.rotateZ(-Math.PI / 2);
 };
-function hollowCylinder(outerRadius, innerRadius, height, segments) {
-  const half = height / 2;
-  return new THREE.LatheGeometry(
-    [
-      new THREE.Vector2(outerRadius, -half),
-      new THREE.Vector2(outerRadius, half),
-      new THREE.Vector2(innerRadius, half),
-      new THREE.Vector2(innerRadius, -half),
-      new THREE.Vector2(outerRadius, -half),
-    ],
-    segments,
-  );
-}
 function shapeGeometry(shape) {
   if (shape.type === 'box') {
     return new THREE.BoxGeometry(shape.size[0], shape.size[1], shape.size[2]);
@@ -256,7 +253,7 @@ const bundle = {
   assembly: {
     name: 'Módulo E + F · Pierna 42 cm',
     notes:
-      'Escala 1 u = 10 mm (coordenadas originales Y vertical -> Z arriba con rotación X +90°). Geometría fiel al visor CAD: carcasas impresas con bisagra/U, pines, tubos PVC, codo pélvico, unión en T, talón, puntera, clips, varilla y hub Arduino. Cada joint mueve un grupo rígido de piezas (parts). Materiales: pla/pvc/steel/aluminum; solo PLA se lamina. Rangos convertidos al eje X de RoboBench: cadera = -hipDeg [-55°, 35°], puntera = -toeDeg [-55°, 0°].',
+      'Escala 1 u = 10 mm (coordenadas originales Y vertical -> Z arriba con rotación X +90°). Articulaciones reales: bracket en el eslabón padre y tambor/pin en el hijo; tubos y fittings llegan al pivote para no separarse al articular. 23 piezas, 4 joints con grupos rígidos, geometría paramétrica en bundle.json. Materiales: pla/pvc/steel/aluminum; solo PLA se lamina. Rangos convertidos al eje X de RoboBench: cadera = -hipDeg [-55°, 35°], puntera = -toeDeg [-55°, 0°].',
     parts: parts.map(([id, name, material, color, shapes]) => ({
       id,
       file: `${id}.stl`,
@@ -271,8 +268,8 @@ const bundle = {
         id: 'j_hip',
         name: 'Cadera',
         part: 'thigh_tube',
-        parts: ['thigh_tube', 'hip_joint_housing', 'hip_pin', 'thigh_clips', 'hip_neck'],
-        parent: 'pelvis_mount',
+        parts: ['thigh_tube', 'hip_drum', 'hip_pin', 'thigh_clips', 'knee_bracket', 'knee_pin'],
+        parent: 'hip_bracket',
         pivot: P(0, 36.5, 0),
         axis: 'x',
         min: -55,
@@ -283,7 +280,7 @@ const bundle = {
         id: 'j_knee',
         name: 'Rodilla',
         part: 'shin_tube',
-        parts: ['shin_tube', 'knee_joint_housing', 'knee_pin', 'shin_clips'],
+        parts: ['shin_tube', 'knee_drum', 'shin_clips', 'ankle_bracket', 'ankle_pin'],
         parent: 'thigh_tube',
         pivot: P(0, 21.5, 0),
         axis: 'x',
@@ -294,13 +291,14 @@ const bundle = {
       {
         id: 'j_ankle',
         name: 'Tobillo',
-        part: 'ankle_joint_housing',
+        part: 'ankle_drum',
         parts: [
-          'ankle_joint_housing',
-          'ankle_pin',
+          'ankle_drum',
           'foot_tube',
           'foot_fitting',
           'linkage_rod',
+          'toe_bracket',
+          'toe_pin',
         ],
         parent: 'shin_tube',
         pivot: P(0, 6.2, 0),
@@ -312,8 +310,8 @@ const bundle = {
       {
         id: 'j_toe',
         name: 'Puntera',
-        part: 'toe_joint_housing',
-        parts: ['toe_joint_housing', 'toe_pin', 'toe_tube', 'toe_cap'],
+        part: 'toe_tube',
+        parts: ['toe_tube', 'toe_cap'],
         parent: 'foot_fitting',
         pivot: P(0, 1.25, 3.2),
         axis: 'x',
@@ -340,8 +338,8 @@ const bundle = {
         rotation: [90, 0, 0],
         props: { voltage: 6, currentA: 8 },
       },
-      { id: 'switch', kind: 'switch', name: 'Interruptor', position: [0, 20, 438] },
-      { id: 'fuse', kind: 'fuse', name: 'Fusible 8A', position: [20, 20, 438] },
+      { id: 'switch', kind: 'switch', name: 'Interruptor', position: [0, 22, 438] },
+      { id: 'fuse', kind: 'fuse', name: 'Fusible 8A', position: [18, 22, 438] },
       {
         id: 'servo_hip',
         kind: 'servo_mg996',
@@ -355,6 +353,7 @@ const bundle = {
         name: 'Servo Rodilla MG996R',
         position: P(-2.5, 21.5, 0),
         rotation: [0, 90, 0],
+        jointId: 'j_hip',
       },
       {
         id: 'servo_ankle',
@@ -362,6 +361,7 @@ const bundle = {
         name: 'Servo Tobillo MG996R',
         position: P(-2.4, 6.2, 0),
         rotation: [0, 90, 0],
+        jointId: 'j_knee',
       },
     ],
     wires: [

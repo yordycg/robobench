@@ -134,6 +134,8 @@ El prompt fija las reglas de RoboBench:
 
 Al importar `electronics.json`, RoboBench **reemplaza la electrónica actual** (componentes y cables) y luego muestra los chequeos de potencia en el modo Electrónica.
 
+Un componente puede incluir `"jointId": "j_rodilla"` para montarse en ese joint y moverse con el eslabón (ej. servo de rodilla en el muslo, servo de tobillo en la tibia). Los cables largos se dibujan como un arnés posterior con carriles por red (señal, V+, GND) que sigue la pose.
+
 ### Componentes y pines permitidos
 
 | `kind` | Nombre | Pines (`id` → uso) |

@@ -111,6 +111,7 @@ function sanitizeComponent(raw: unknown): Component {
     color: isVec3(c.color) ? c.color : [148, 164, 174],
     transform: c.transform,
     visible: c.visible !== false,
+    ...(typeof c.jointId === 'string' && c.jointId.trim() ? { jointId: c.jointId.trim() } : {}),
     pins: c.pins as Component['pins'],
     props: (c.props as Component['props']) ?? {},
   };
