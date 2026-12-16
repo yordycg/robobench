@@ -106,8 +106,8 @@ export function sliceGeometriesToGcode(
   fileName = 'RoboBench_auto.gcode',
 ): { parsed: ParsedGcode; gcodeText: string } {
   const [bedX, bedY] = printer.buildVolume;
-  // Cada geometría se apoya en Z=0 y se acomoda en filas sobre la cama.
-  const margin = 5;
+  // Cada geometría se apoya en Z=0 y se acomoda en filas separadas sobre la cama.
+  const margin = 12;
   let cursorX = margin;
   let cursorY = margin;
   let rowHeight = 0;
@@ -220,7 +220,10 @@ export function sliceGeometriesToGcode(
     const pMinY = new Array<number>(pieces).fill(Infinity);
     const pMaxX = new Array<number>(pieces).fill(-Infinity);
     const pMaxY = new Array<number>(pieces).fill(-Infinity);
-    const pSegs = new Array<number>(pieces).fill(0);
+    const segsByPiece: Array<Array<[number, number, number, number]>> = Array.from(
+      { length: pieces },
+      () => [],
+    );
 
     for (let i = 0; i < tris.length; i++) {
       const tri = tris[i];
@@ -238,6 +241,7 @@ export function sliceGeometriesToGcode(
       pMinY[piece] = Math.min(pMinY[piece], y1, y2);
       pMaxX[piece] = Math.max(pMaxX[piece], x1, x2);
       pMaxY[piece] = Math.max(pMaxY[piece], y1, y2);
+      segsByPiece[piece].push([x1, y1, x2, y2]);
 
       if (Math.hypot(x1 - lastX, y1 - lastY) > 0.05) {
         lines.push(`G0 X${x1.toFixed(2)} Y${y1.toFixed(2)} F${feedTravel}`);
@@ -247,41 +251,67 @@ export function sliceGeometriesToGcode(
       lines.push(`G1 X${x2.toFixed(2)} Y${y2.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
       lastX = x2;
       lastY = y2;
-      pSegs[piece]++;
     }
 
-    // Relleno rectilíneo aproximado por pieza (no entre piezas distintas).
+    // Relleno rectilíneo real por pieza: líneas de barrido recortadas contra
+    // los contornos de la capa (regla par-impar), dentro de cada pieza.
     if (settings.infillPct > 0) {
       const spacing = Math.max(1.2, (printer.nozzleMm * 100) / Math.max(5, settings.infillPct));
       const horizontal = l % 2 === 0;
       const pad = printer.nozzleMm * 1.5;
       for (let piece = 0; piece < pieces; piece++) {
-        if (pSegs[piece] === 0) continue;
+        const segs = segsByPiece[piece];
+        if (segs.length === 0) continue;
         const minPX = pMinX[piece], minPY = pMinY[piece];
         const maxPX = pMaxX[piece], maxPY = pMaxY[piece];
         if (maxPX - minPX <= 2 || maxPY - minPY <= 2) continue;
-        if (horizontal && maxPY - minPY > pad * 2) {
-          let dir = 1;
+        let dir = l % 4 === 0 ? 1 : -1;
+        if (horizontal) {
           for (let y = minPY + pad; y <= maxPY - pad; y += spacing) {
-            const sx = dir > 0 ? minPX + pad : maxPX - pad;
-            const ex = dir > 0 ? maxPX - pad : minPX + pad;
-            lines.push(`G0 X${sx.toFixed(2)} Y${y.toFixed(2)} F${feedTravel}`);
-            e += Math.abs(ex - sx) * ePerMm * 0.7;
-            lines.push(`G1 X${ex.toFixed(2)} Y${y.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
-            lastX = ex;
-            lastY = y;
+            const xs: number[] = [];
+            for (const [x1, y1, x2, y2] of segs) {
+              if ((y1 <= y && y2 > y) || (y2 <= y && y1 > y)) {
+                const t = (y - y1) / (y2 - y1);
+                xs.push(x1 + t * (x2 - x1));
+              }
+            }
+            if (xs.length < 2) continue;
+            xs.sort((a, b) => a - b);
+            for (let k = 0; k + 1 < xs.length; k += 2) {
+              let sx = xs[k];
+              let ex = xs[k + 1];
+              if (ex - sx < 0.4) continue;
+              if (dir < 0) [sx, ex] = [ex, sx];
+              lines.push(`G0 X${sx.toFixed(2)} Y${y.toFixed(2)} F${feedTravel}`);
+              e += Math.abs(ex - sx) * ePerMm * 0.7;
+              lines.push(`G1 X${ex.toFixed(2)} Y${y.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
+              lastX = ex;
+              lastY = y;
+            }
             dir *= -1;
           }
-        } else if (!horizontal && maxPX - minPX > pad * 2) {
-          let dir = 1;
+        } else {
           for (let x = minPX + pad; x <= maxPX - pad; x += spacing) {
-            const sy = dir > 0 ? minPY + pad : maxPY - pad;
-            const ey = dir > 0 ? maxPY - pad : minPY + pad;
-            lines.push(`G0 X${x.toFixed(2)} Y${sy.toFixed(2)} F${feedTravel}`);
-            e += Math.abs(ey - sy) * ePerMm * 0.7;
-            lines.push(`G1 X${x.toFixed(2)} Y${ey.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
-            lastX = x;
-            lastY = ey;
+            const ys: number[] = [];
+            for (const [x1, y1, x2, y2] of segs) {
+              if ((x1 <= x && x2 > x) || (x2 <= x && x1 > x)) {
+                const t = (x - x1) / (x2 - x1);
+                ys.push(y1 + t * (y2 - y1));
+              }
+            }
+            if (ys.length < 2) continue;
+            ys.sort((a, b) => a - b);
+            for (let k = 0; k + 1 < ys.length; k += 2) {
+              let sy = ys[k];
+              let ey = ys[k + 1];
+              if (ey - sy < 0.4) continue;
+              if (dir < 0) [sy, ey] = [ey, sy];
+              lines.push(`G0 X${x.toFixed(2)} Y${sy.toFixed(2)} F${feedTravel}`);
+              e += Math.abs(ey - sy) * ePerMm * 0.7;
+              lines.push(`G1 X${x.toFixed(2)} Y${ey.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
+              lastX = x;
+              lastY = ey;
+            }
             dir *= -1;
           }
         }

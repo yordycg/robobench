@@ -65,7 +65,9 @@
   let partMeshes = new Map<string, THREE.Mesh>();
   let componentGroups = new Map<string, THREE.Group>();
   let jointGroups = new Map<string, THREE.Group>();
-  let wireLines = new Map<string, THREE.Line>();
+  let wireMeshes = new Map<string, THREE.Mesh>();
+  let harnessLocal = new Map<string, THREE.Vector3>();
+  let rootAnchor = new THREE.Vector3(0, 16, 0);
   let geometryCache = new Map<string, { key: string; geometry: THREE.BufferGeometry }>();
   let lastSignature = '';
   let lastContentCount = -1;
@@ -167,7 +169,9 @@
     partMeshes.clear();
     componentGroups.clear();
     jointGroups.clear();
-    wireLines.clear();
+    wireMeshes.forEach((mesh) => mesh.geometry.dispose());
+    wireMeshes.clear();
+    harnessLocal.clear();
 
     const nextRoot = new THREE.Group();
     nextRoot.name = 'workbench';
@@ -238,6 +242,7 @@
         group.add(makeJointMarker(joint));
         (parentGroup ?? nextRoot).add(group);
         jointGroups.set(joint.id, group);
+        harnessLocal.set(joint.id, computeJointAnchor(joint));
       }
     } catch (err) {
       error = err instanceof Error ? err.message : 'Joints inválidos';
@@ -323,20 +328,36 @@
       componentGroups.set(component.id, group);
     }
 
-    for (const wire of wires) {
-      const color = /gnd|v-/i.test(wire.net)
-        ? 0x3f444b
-        : /v\+|pwr|power/i.test(wire.net)
-          ? 0xd94b3c
-          : 0xe8752a;
-      const line = new THREE.Line(
-        new THREE.BufferGeometry(),
-        new THREE.LineBasicMaterial({ color, linewidth: 2 }),
+    const staticComponents = components.filter((c) => c.visible && !c.jointId);
+    if (staticComponents.length) {
+      const avg = staticComponents.reduce(
+        (sum, c) => {
+          sum.x += c.transform.position[0];
+          sum.y += c.transform.position[1];
+          sum.z += c.transform.position[2];
+          return sum;
+        },
+        { x: 0, y: 0, z: 0 },
       );
-      line.userData.wireId = wire.id;
-      line.visible = false;
-      nextRoot.add(line);
-      wireLines.set(wire.id, line);
+      rootAnchor = new THREE.Vector3(
+        avg.x / staticComponents.length,
+        avg.y / staticComponents.length + 16,
+        avg.z / staticComponents.length,
+      );
+    } else {
+      rootAnchor = new THREE.Vector3(0, 16, 0);
+    }
+
+    for (const wire of wires) {
+      const color = wireColor(wire.net);
+      const mesh = new THREE.Mesh(
+        new THREE.BufferGeometry(),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.42, metalness: 0.08 }),
+      );
+      mesh.userData.wireId = wire.id;
+      mesh.visible = false;
+      nextRoot.add(mesh);
+      wireMeshes.set(wire.id, mesh);
     }
 
     root = nextRoot;
@@ -368,43 +389,143 @@
     return new THREE.Vector3(...pin.local).applyMatrix4(group.matrixWorld);
   }
 
-  function wireRoute(a: THREE.Vector3, b: THREE.Vector3, net: string): THREE.Vector3[] {
-    const isGnd = /gnd|v-/i.test(net);
-    const isPwr = /v\+|pwr|power/i.test(net);
-    const lane = isGnd ? 2 : isPwr ? 1 : 0;
-    const dist = a.distanceTo(b);
-    if (dist < 55) {
-      const mid = a.clone().add(b).multiplyScalar(0.5);
-      mid.y += 3 + dist * 0.08;
-      mid.x += lane * 0.8;
-      mid.z += 2;
-      return new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(14);
-    }
-    // Arnés posterior: cada red viaja por un carril paralelo detrás de la extremidad.
-    const bulge = 16 + lane * 4;
-    const xOffset = lane * 1.8;
-    const dirZ = b.z >= a.z ? 1 : -1;
-    const p1 = new THREE.Vector3(a.x + xOffset, a.y + bulge, a.z - dirZ * 8);
-    const p2 = new THREE.Vector3(b.x + xOffset, b.y + bulge, b.z + dirZ * 8);
-    const curve = new THREE.CatmullRomCurve3([a, p1, p2, b], false, 'centripetal');
-    return curve.getPoints(32);
-  }
-
   function updateWireLines() {
     if (!root) return;
     root.updateMatrixWorld(true);
     for (const wire of wires) {
-      const line = wireLines.get(wire.id);
-      if (!line) continue;
+      const mesh = wireMeshes.get(wire.id);
+      if (!mesh) continue;
       const a = pinWorld(wire.a);
       const b = pinWorld(wire.b);
       if (!a || !b) {
-        line.visible = false;
+        mesh.visible = false;
         continue;
       }
-      line.visible = true;
-      line.geometry.setFromPoints(wireRoute(a, b, wire.net));
+      const curve = wireCurve(wire, a, b);
+      const tubular = Math.max(18, Math.min(64, Math.round(curve.getLength() / 7)));
+      const old = mesh.geometry;
+      mesh.geometry = new THREE.TubeGeometry(curve, tubular, 0.9, 6, false);
+      old.dispose();
+      mesh.visible = true;
     }
+  }
+
+  function computeJointAnchor(joint: Joint): THREE.Vector3 {
+    const members = new Set(jointPartIds(joint));
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let found = false;
+    for (const part of parts) {
+      if (!members.has(part.id)) continue;
+      found = true;
+      const tr = part.transform;
+      const offset: [number, number, number] = [
+        tr.position[0] - joint.pivot[0],
+        tr.position[1] - joint.pivot[1],
+        tr.position[2] - joint.pivot[2],
+      ];
+      const bbMin = part.metrics.bboxMin;
+      const bbMax = part.metrics.bboxMax;
+      for (let axis = 0; axis < 3; axis++) {
+        const a = offset[axis] + Math.min(bbMin[axis] * tr.scale[axis], bbMax[axis] * tr.scale[axis]);
+        const b = offset[axis] + Math.max(bbMin[axis] * tr.scale[axis], bbMax[axis] * tr.scale[axis]);
+        if (axis === 0) { minX = Math.min(minX, a); maxX = Math.max(maxX, b); }
+        else if (axis === 1) { minY = Math.min(minY, a); maxY = Math.max(maxY, b); }
+        else { minZ = Math.min(minZ, a); maxZ = Math.max(maxZ, b); }
+      }
+    }
+    if (!found) return new THREE.Vector3(0, 0, 0);
+    // Arnés por la cara posterior local (+Y) del eslabón, a media altura.
+    return new THREE.Vector3((minX + maxX) / 2, maxY + 1, (minZ + maxZ) / 2);
+  }
+
+  function jointChain(jointId: string | null): string[] {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let current = jointId ? joints.find((j) => j.id === jointId) ?? null : null;
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      chain.push(current.id);
+      current = current.parentId
+        ? joints.find((j) => jointPartIds(j).includes(current!.parentId!)) ?? null
+        : null;
+    }
+    return chain;
+  }
+
+  function wireLane(net: string): { x: number; y: number; color: number } {
+    if (/gnd|v-/i.test(net)) return { x: -1.8, y: 0, color: 0x343a42 };
+    if (/v\+|pwr|power/i.test(net)) return { x: 0, y: 0.8, color: 0xd94b3c };
+    return { x: 1.8, y: 1.6, color: 0xe8752a };
+  }
+
+  function wireColor(net: string): number {
+    return wireLane(net).color;
+  }
+
+  function jointAnchorWorld(jointId: string): THREE.Vector3 | null {
+    const group = jointGroups.get(jointId);
+    const local = harnessLocal.get(jointId);
+    if (!group || !local) return null;
+    return local.clone().applyMatrix4(group.matrixWorld);
+  }
+
+  function wireCurve(
+    wire: Wire,
+    a: THREE.Vector3,
+    b: THREE.Vector3,
+  ): THREE.Curve<THREE.Vector3> {
+    const lane = wireLane(wire.net);
+    const compA = components.find((c) => wire.a.startsWith(`${c.id}:`));
+    const compB = components.find((c) => wire.b.startsWith(`${c.id}:`));
+    const chainA = jointChain(compA?.jointId ?? null);
+    const chainB = jointChain(compB?.jointId ?? null);
+
+    let lcaIndexA = -1;
+    let lcaId: string | null = null;
+    for (let i = 0; i < chainA.length; i++) {
+      if (chainB.includes(chainA[i])) {
+        lcaId = chainA[i];
+        lcaIndexA = i;
+        break;
+      }
+    }
+    const anchorIds: string[] = [];
+    if (lcaId) {
+      const lcaIndexB = chainB.indexOf(lcaId);
+      for (let i = 0; i <= lcaIndexA; i++) anchorIds.push(chainA[i]);
+      for (let i = lcaIndexB - 1; i >= 0; i--) anchorIds.push(chainB[i]);
+    } else {
+      for (const id of chainA) anchorIds.push(id);
+      for (const id of [...chainB].reverse()) anchorIds.push(id);
+    }
+
+    const points: THREE.Vector3[] = [a.clone()];
+    const dist = a.distanceTo(b);
+    if (anchorIds.length > 0) {
+      for (const id of anchorIds) {
+        const world = jointAnchorWorld(id);
+        if (!world) continue;
+        world.x += lane.x;
+        world.y += lane.y;
+        points.push(world);
+      }
+    } else if (dist > 55) {
+      const root = rootAnchor.clone();
+      root.x += lane.x;
+      root.y += lane.y;
+      points.push(root);
+    }
+    points.push(b.clone());
+
+    if (points.length === 2) {
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      mid.y += 3 + dist * 0.06;
+      mid.x += lane.x * 0.5;
+      mid.z += 2;
+      return new THREE.QuadraticBezierCurve3(a.clone(), mid, b.clone());
+    }
+    return new THREE.CatmullRomCurve3(points, false, 'centripetal', 0.5);
   }
 
   function applyPose() {
