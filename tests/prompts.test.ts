@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildBundlePrompt,
   buildElectronicsPrompt,
+  buildIterationPrompt,
   buildModelPrompt,
   buildPrinterPrompt,
   buildSystemPrompt,
@@ -79,6 +81,101 @@ describe('prompts del Prompt Kit', () => {
     expect(prompt).toContain('"keyframes"');
     expect(prompt).toContain('Pieza');
     expect(prompt).toContain('Servo/componente');
+  });
+
+  it('1ª iteración pide STL separados y un único bundle.json con las 3 secciones', () => {
+    const prompt = buildBundlePrompt({ goal: 'pierna de 42 cm', format: 'build123d' });
+    expect(prompt).toContain('pierna de 42 cm');
+    expect(prompt).toContain('milímetros');
+    expect(prompt).toContain('Z arriba');
+    expect(prompt).toContain('.stl');
+    expect(prompt).toContain('bundle.json');
+    expect(prompt).toContain('"assembly"');
+    expect(prompt).toContain('"electronics"');
+    expect(prompt).toContain('"system"');
+    expect(prompt).toContain('build123d');
+    expect(prompt).toContain('servo_mg996');
+  });
+
+  it('prompt de iteración empaqueta contexto, alimentación, colisiones y cama', () => {
+    const prompt = buildIterationPrompt({
+      project: {
+        version: 2,
+        name: 'Pierna',
+        author: '',
+        notes: '',
+        parts: [
+          {
+            id: 'p1',
+            name: 'Tibia',
+            stlBase64: 'x',
+            color: [0, 0, 0],
+            material: 'pvc',
+            density: 1.4,
+            transform: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+            metrics: {
+              triangles: 12,
+              volumeMm3: 1000,
+              areaMm2: 600,
+              bboxMin: [-5, -5, -5],
+              bboxMax: [5, 5, 5],
+              comMm: [0, 0, 0],
+              closed: true,
+            },
+            visible: true,
+          },
+        ],
+        joints: [
+          {
+            id: 'j1',
+            name: 'Rodilla',
+            partId: 'p1',
+            parentId: null,
+            pivot: [0, 0, 0],
+            axis: 'x',
+            min: 0,
+            max: 105,
+            value: 0,
+          },
+        ],
+        components: [],
+        wires: [],
+        sequence: [{ id: 'k1', time: 0, jointId: 'j1', value: 0 }],
+      },
+      change: 'aleja la tibia del muslo',
+      powerChecks: [{ level: 'error', message: 'Servo sin fuente externa' }],
+      collisions: {
+        durationS: 2,
+        stepS: 0.1,
+        sampleCount: 21,
+        events: [
+          {
+            a: 'p1',
+            b: 'p2',
+            aName: 'Tibia',
+            bName: 'Muslo',
+            penetrationMm: 3.5,
+            firstTime: 0.8,
+            maxPenetrationMm: 7.2,
+            jointAngles: { j1: 42 },
+          },
+        ],
+      },
+      bedIssues: [
+        { name: 'Tibia', material: 'pvc', status: 'overflow', sizeMm: [300, 20, 20], overflowMm: [80, 0, 0] },
+      ],
+      printerName: 'Anet ET4 Pro',
+    });
+    expect(prompt).toContain('aleja la tibia del muslo');
+    expect(prompt).toContain('id "p1"');
+    expect(prompt).toContain('Rodilla');
+    expect(prompt).toContain('Servo sin fuente externa');
+    expect(prompt).toContain('Tibia');
+    expect(prompt).toContain('t=0.80s');
+    expect(prompt).toContain('j1=42°');
+    expect(prompt).toContain('excede la cama');
+    expect(prompt).toContain('Anet ET4 Pro');
+    expect(prompt).toContain('bundle.json');
   });
 
   it('impresoras pide un printer.json con cinemática y unidades', () => {

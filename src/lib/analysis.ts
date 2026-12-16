@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import type { BufferGeometry } from 'three';
 import type {
   Component,
@@ -200,6 +201,279 @@ export function interpolatePose(
 
 export function sequenceDuration(sequence: Keyframe[]): number {
   return Math.max(1, ...sequence.map((k) => k.time));
+}
+
+export interface CollisionOptions {
+  /** Penetración mínima (mm) para reportar choque. 0 = cualquier solape. */
+  marginMm?: number;
+  /** Ignora pares pieza padre ↔ pieza hija unidas directamente por un joint. */
+  ignoreParentChild?: boolean;
+  /** Pares de ids de pieza a ignorar explícitamente. */
+  ignorePairs?: Array<[string, string]>;
+}
+
+export interface CollisionPair {
+  a: string;
+  b: string;
+  aName: string;
+  bName: string;
+  penetrationMm: number;
+}
+
+export interface CollisionEvent extends CollisionPair {
+  firstTime: number;
+  maxPenetrationMm: number;
+  jointAngles: Record<string, number>;
+}
+
+export interface CollisionSweepResult {
+  durationS: number;
+  stepS: number;
+  sampleCount: number;
+  events: CollisionEvent[];
+}
+
+interface Obb {
+  center: THREE.Vector3;
+  axes: [THREE.Vector3, THREE.Vector3, THREE.Vector3];
+  half: [number, number, number];
+}
+
+const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+const axisVector = (axis: Joint['axis']) =>
+  axis === 'x'
+    ? new THREE.Vector3(1, 0, 0)
+    : axis === 'y'
+      ? new THREE.Vector3(0, 1, 0)
+      : new THREE.Vector3(0, 0, 1);
+
+function partWorldMatrix(
+  part: Part,
+  joint: Joint | undefined,
+  jointWorld: Map<string, THREE.Matrix4>,
+): THREE.Matrix4 {
+  const tr = part.transform;
+  const basePos: Vec3 = joint
+    ? [
+        tr.position[0] - joint.pivot[0],
+        tr.position[1] - joint.pivot[1],
+        tr.position[2] - joint.pivot[2],
+      ]
+    : tr.position;
+  const local = new THREE.Matrix4().compose(
+    new THREE.Vector3(basePos[0], basePos[1], basePos[2]),
+    new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        THREE.MathUtils.degToRad(tr.rotation[0]),
+        THREE.MathUtils.degToRad(tr.rotation[1]),
+        THREE.MathUtils.degToRad(tr.rotation[2]),
+      ),
+    ),
+    new THREE.Vector3(tr.scale[0], tr.scale[1], tr.scale[2]),
+  );
+  const jm = joint ? jointWorld.get(joint.id) : undefined;
+  if (!jm) return local;
+  return new THREE.Matrix4().multiplyMatrices(jm, local);
+}
+
+function computePartObbs(
+  parts: Part[],
+  joints: Joint[],
+  pose: Record<string, number>,
+): Array<{ part: Part; obb: Obb }> {
+  const jointsByPart = new Map(joints.map((j) => [j.partId, j]));
+  const jointWorld = new Map<string, THREE.Matrix4>();
+  let ordered: Joint[] = [];
+  try {
+    ordered = jointOrder(joints);
+  } catch {
+    ordered = [];
+  }
+  for (const joint of ordered) {
+    const parentJoint = joint.parentId ? jointsByPart.get(joint.parentId) : undefined;
+    const parentMat = parentJoint ? jointWorld.get(parentJoint.id) : undefined;
+    const parentPivot = parentJoint?.pivot ?? [0, 0, 0];
+    const offset = new THREE.Matrix4().makeTranslation(
+      joint.pivot[0] - parentPivot[0],
+      joint.pivot[1] - parentPivot[1],
+      joint.pivot[2] - parentPivot[2],
+    );
+    const angle = THREE.MathUtils.degToRad(pose[joint.id] ?? joint.value);
+    const rot = new THREE.Matrix4().makeRotationAxis(axisVector(joint.axis), angle);
+    const world = new THREE.Matrix4();
+    if (parentMat) world.multiplyMatrices(parentMat, offset);
+    else world.copy(offset);
+    world.multiply(rot);
+    jointWorld.set(joint.id, world);
+  }
+
+  const result: Array<{ part: Part; obb: Obb }> = [];
+  for (const part of parts) {
+    if (!part.visible) continue;
+    const joint = jointsByPart.get(part.id);
+    const world = partWorldMatrix(part, joint, jointWorld);
+    const min = part.metrics.bboxMin;
+    const max = part.metrics.bboxMax;
+    const centerLocal = new THREE.Vector3(
+      (min[0] + max[0]) / 2,
+      (min[1] + max[1]) / 2,
+      (min[2] + max[2]) / 2,
+    );
+    const center = centerLocal.applyMatrix4(world);
+    const localHalf: [number, number, number] = [
+      Math.abs(max[0] - min[0]) / 2,
+      Math.abs(max[1] - min[1]) / 2,
+      Math.abs(max[2] - min[2]) / 2,
+    ];
+    const axes: THREE.Vector3[] = [];
+    const half: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const col = new THREE.Vector3().setFromMatrixColumn(world, i);
+      const len = col.length();
+      if (len < 1e-9) {
+        axes.push(new THREE.Vector3(i === 0 ? 1 : 0, i === 1 ? 1 : 0, i === 2 ? 1 : 0));
+        half.push(0);
+      } else {
+        axes.push(col.multiplyScalar(1 / len));
+        half.push(localHalf[i] * len);
+      }
+    }
+    result.push({
+      part,
+      obb: {
+        center,
+        axes: [axes[0], axes[1], axes[2]],
+        half: [half[0], half[1], half[2]],
+      },
+    });
+  }
+  return result;
+}
+
+function obbOverlap(a: Obb, b: Obb): number | null {
+  const axes: THREE.Vector3[] = [
+    a.axes[0],
+    a.axes[1],
+    a.axes[2],
+    b.axes[0],
+    b.axes[1],
+    b.axes[2],
+  ];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      const cross = new THREE.Vector3().crossVectors(a.axes[i], b.axes[j]);
+      if (cross.lengthSq() > 1e-10) axes.push(cross);
+    }
+  }
+  const delta = b.center.clone().sub(a.center);
+  let minOverlap = Infinity;
+  for (const raw of axes) {
+    const axis = raw.clone().normalize();
+    const radiusA =
+      Math.abs(a.axes[0].dot(axis)) * a.half[0] +
+      Math.abs(a.axes[1].dot(axis)) * a.half[1] +
+      Math.abs(a.axes[2].dot(axis)) * a.half[2];
+    const radiusB =
+      Math.abs(b.axes[0].dot(axis)) * b.half[0] +
+      Math.abs(b.axes[1].dot(axis)) * b.half[1] +
+      Math.abs(b.axes[2].dot(axis)) * b.half[2];
+    const overlap = radiusA + radiusB - Math.abs(delta.dot(axis));
+    if (overlap <= 0) return null;
+    minOverlap = Math.min(minOverlap, overlap);
+  }
+  return Number.isFinite(minOverlap) ? minOverlap : null;
+}
+
+export function checkCollisions(
+  parts: Part[],
+  joints: Joint[],
+  pose: Record<string, number> = {},
+  options: CollisionOptions = {},
+): CollisionPair[] {
+  const margin = Math.max(0, options.marginMm ?? 0);
+  const ignored = new Set<string>();
+  if (options.ignoreParentChild !== false) {
+    for (const joint of joints) {
+      if (joint.parentId) ignored.add(pairKey(joint.partId, joint.parentId));
+    }
+  }
+  for (const [a, b] of options.ignorePairs ?? []) ignored.add(pairKey(a, b));
+
+  const obbs = computePartObbs(parts, joints, pose);
+  const hits: CollisionPair[] = [];
+  for (let i = 0; i < obbs.length; i++) {
+    for (let j = i + 1; j < obbs.length; j++) {
+      const a = obbs[i];
+      const b = obbs[j];
+      if (ignored.has(pairKey(a.part.id, b.part.id))) continue;
+      const overlap = obbOverlap(a.obb, b.obb);
+      const penetration = (overlap ?? 0) - margin;
+      if (overlap === null || penetration <= 0) continue;
+      hits.push({
+        a: a.part.id,
+        b: b.part.id,
+        aName: a.part.name,
+        bName: b.part.name,
+        penetrationMm: penetration,
+      });
+    }
+  }
+  return hits.sort((x, y) => y.penetrationMm - x.penetrationMm);
+}
+
+export interface CollisionSweepOptions extends CollisionOptions {
+  durationS?: number;
+  stepS?: number;
+}
+
+export function analyzeCollisionSweep(
+  parts: Part[],
+  joints: Joint[],
+  sequence: Keyframe[],
+  options: CollisionSweepOptions = {},
+): CollisionSweepResult {
+  const durationS =
+    options.durationS !== undefined
+      ? Math.max(0, options.durationS)
+      : sequence.length
+        ? sequenceDuration(sequence)
+        : 0;
+  const rawStep = Math.max(0.01, options.stepS ?? 0.1);
+  const steps =
+    durationS <= 0 ? 0 : Math.min(500, Math.max(1, Math.ceil(durationS / rawStep)));
+  const stepS = steps > 0 ? durationS / steps : 0;
+  const sampleCount = steps + 1;
+  const events = new Map<string, CollisionEvent>();
+
+  for (let i = 0; i <= steps; i++) {
+    const t = steps > 0 ? Math.min(durationS, i * stepS) : 0;
+    const pose = interpolatePose(joints, sequence, t);
+    const hits = checkCollisions(parts, joints, pose, options);
+    for (const hit of hits) {
+      const key = pairKey(hit.a, hit.b);
+      const existing = events.get(key);
+      if (!existing) {
+        events.set(key, {
+          ...hit,
+          firstTime: t,
+          maxPenetrationMm: hit.penetrationMm,
+          jointAngles: { ...pose },
+        });
+      } else if (hit.penetrationMm > existing.maxPenetrationMm) {
+        existing.maxPenetrationMm = hit.penetrationMm;
+      }
+    }
+  }
+
+  return {
+    durationS,
+    stepS,
+    sampleCount,
+    events: [...events.values()].sort(
+      (a, b) => a.firstTime - b.firstTime || b.maxPenetrationMm - a.maxPenetrationMm,
+    ),
+  };
 }
 
 export interface PowerCheck {

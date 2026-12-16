@@ -504,6 +504,35 @@ export function applyElectronicsSpec(
   };
 }
 
+export interface BundleSpec {
+  assembly: AssemblySpec;
+  electronics?: ElectronicsSpec;
+  system?: SystemSpec;
+}
+
+/**
+ * Parsea el paquete único `bundle.json` de la 1ª iteración:
+ * `{ assembly, electronics?, system? }`. Cada sección usa el mismo contrato
+ * estricto que su importador individual.
+ */
+export function parseBundleJson(text: string): BundleSpec {
+  const raw = parseJsonObject(text, 'bundle.json');
+  if (raw.assembly === undefined || raw.assembly === null) {
+    throw new Error('bundle.json requiere la sección "assembly"');
+  }
+  const asText = (value: unknown) => (typeof value === 'string' ? value : JSON.stringify(value));
+  const assembly = parseAssemblyJson(asText(raw.assembly));
+  let electronics: ElectronicsSpec | undefined;
+  if (raw.electronics !== undefined && raw.electronics !== null) {
+    electronics = parseElectronicsJson(asText(raw.electronics));
+  }
+  let system: SystemSpec | undefined;
+  if (raw.system !== undefined && raw.system !== null) {
+    system = parseSystemJson(asText(raw.system));
+  }
+  return { assembly, electronics, system };
+}
+
 export interface SystemKeyframeSpec {
   time: number;
   jointId: string;

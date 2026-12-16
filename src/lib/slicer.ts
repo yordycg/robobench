@@ -5,6 +5,29 @@ import { base64ToArrayBuffer } from './project2';
 import type { PrinterProfile } from './printers';
 import { parseGcode, type ParsedGcode } from './gcode';
 
+export type SliceScope = 'all' | 'selected';
+
+export interface SliceOptions {
+  scope?: SliceScope;
+  selectedPartId?: string | null;
+  includeNonPrintable?: boolean;
+}
+
+export interface SliceResult {
+  parsed: ParsedGcode;
+  gcodeText: string;
+  partCount: number;
+  partNames: string[];
+  skippedNonPrintable: string[];
+}
+
+/** Materials that cannot be extruded by an FDM printer. */
+export const NON_PRINTABLE_MATERIALS = ['pvc', 'steel', 'aluminum'] as const;
+
+export function isPrintableMaterial(material: string): boolean {
+  return !(NON_PRINTABLE_MATERIALS as readonly string[]).includes(material.toLowerCase());
+}
+
 export type FilamentType = 'PLA' | 'PETG' | 'ABS' | 'PLA+FC';
 
 export interface PrintSettings {
@@ -231,7 +254,10 @@ export function slicePartsToGcode(
   parts: Part[],
   printer: PrinterProfile,
   settings: PrintSettings,
-): { parsed: ParsedGcode; gcodeText: string } {
+  options: SliceOptions = {},
+): SliceResult {
+  const scope = options.scope ?? 'all';
+  const includeNonPrintable = options.includeNonPrintable ?? false;
   const loader = new STLLoader();
   const geos: THREE.BufferGeometry[] = [];
   const mat = new THREE.Matrix4();
@@ -239,8 +265,15 @@ export function slicePartsToGcode(
   const quat = new THREE.Quaternion();
   const pos = new THREE.Vector3();
   const scl = new THREE.Vector3();
+  const sliced: Part[] = [];
+  const skippedNonPrintable: string[] = [];
 
   for (const part of parts) {
+    if (scope === 'selected' && part.id !== options.selectedPartId) continue;
+    if (!includeNonPrintable && !isPrintableMaterial(part.material)) {
+      skippedNonPrintable.push(part.name);
+      continue;
+    }
     if (!part.visible) continue;
     const geo = loader.parse(base64ToArrayBuffer(part.stlBase64));
     pos.set(...part.transform.position);
@@ -254,11 +287,17 @@ export function slicePartsToGcode(
     mat.compose(pos, quat, scl);
     geo.applyMatrix4(mat);
     geos.push(geo);
+    sliced.push(part);
   }
 
   const label =
-    parts.length === 1 ? `${parts[0].name}.gcode` : 'RoboBench_ensamble_auto.gcode';
+    sliced.length === 1 ? `${sliced[0].name}.gcode` : 'RoboBench_ensamble_auto.gcode';
   const result = sliceGeometriesToGcode(geos, printer, settings, label);
   for (const g of geos) g.dispose();
-  return result;
+  return {
+    ...result,
+    partCount: sliced.length,
+    partNames: sliced.map((p) => p.name),
+    skippedNonPrintable,
+  };
 }

@@ -23,6 +23,7 @@
     printer?: PrinterProfile | null;
     gcode?: ParsedGcode | null;
     gcodeStep?: number;
+    collisionPartIds?: string[];
     onselect: (selection: Selection) => void;
     onpivot: (point: Vec3) => void;
   }
@@ -39,6 +40,7 @@
     printer = null,
     gcode = null,
     gcodeStep = 0,
+    collisionPartIds = [],
     onselect,
     onpivot,
   }: Props = $props();
@@ -64,7 +66,7 @@
   let componentGroups = new Map<string, THREE.Group>();
   let jointGroups = new Map<string, THREE.Group>();
   let pinWorlds = new Map<string, THREE.Vector3>();
-  let geometryCache = new Map<string, THREE.BufferGeometry>();
+  let geometryCache = new Map<string, { key: string; geometry: THREE.BufferGeometry }>();
   let lastSignature = '';
   let lastContentCount = -1;
   let resizeObserver: ResizeObserver;
@@ -104,18 +106,47 @@
     });
   }
 
+  function hashString(value: string): number {
+    let hash = 5381;
+    for (let i = 0; i < value.length; i += 7) {
+      hash = ((hash << 5) + hash + value.charCodeAt(i)) | 0;
+    }
+    return hash;
+  }
+
+  function meshKey(part: Part): string {
+    return `${part.stlBase64.length}:${hashString(part.stlBase64)}`;
+  }
+
   function geometryFor(part: Part): THREE.BufferGeometry {
+    const key = meshKey(part);
     const cached = geometryCache.get(part.id);
-    if (cached) return cached;
+    if (cached && cached.key === key) return cached.geometry;
+    if (cached) cached.geometry.dispose();
     const geometry = loader.parse(base64ToArrayBuffer(part.stlBase64));
     geometry.computeVertexNormals();
-    geometryCache.set(part.id, geometry);
+    geometryCache.set(part.id, { key, geometry });
     return geometry;
+  }
+
+  function applyCollisionHighlight() {
+    const ids = new Set(collisionPartIds);
+    for (const [partId, mesh] of partMeshes) {
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      if (!material || !material.isMeshStandardMaterial) continue;
+      if (ids.has(partId)) {
+        material.emissive.setHex(0x991b1b);
+        material.emissiveIntensity = 0.9;
+      } else {
+        material.emissive.setHex(0x000000);
+        material.emissiveIntensity = 1;
+      }
+    }
   }
 
   function signature(): string {
     return JSON.stringify({
-      p: parts.map((p) => [p.id, p.stlBase64.length, p.transform, p.color, p.visible]),
+      p: parts.map((p) => [p.id, meshKey(p), p.transform, p.color, p.visible]),
       j: joints.map((j) => [j.id, j.partId, j.parentId, j.pivot, j.axis, j.min, j.max]),
       c: components.map((c) => [c.id, c.kind, c.transform, c.color, c.visible]),
       w: wires.map((w) => [w.id, w.a, w.b, w.net]),
@@ -266,6 +297,7 @@
     root.visible = !fabricationMode;
     scene.add(root);
     applyPose();
+    applyCollisionHighlight();
     updateSelection();
 
     const contentCount = parts.length + components.length;
@@ -619,7 +651,7 @@
       canvas.removeEventListener('pointerleave', onLeave);
       controls.dispose();
       if (root) disposeObject(root);
-      geometryCache.forEach((g) => g.dispose());
+      geometryCache.forEach((entry) => entry.geometry.dispose());
       renderer.dispose();
     };
   });
@@ -635,6 +667,12 @@
     const _ = pose;
     void _;
     if (ready) applyPose();
+  });
+
+  $effect(() => {
+    const _ = collisionPartIds;
+    void _;
+    if (ready) applyCollisionHighlight();
   });
 
   $effect(() => {

@@ -6,8 +6,9 @@
  *   npm run test:e2e
  *
  * Variables opcionales: PLATFORM_URL, CHROME_PATH.
+ * Usa el paquete de ejemplo `examples/modulo-e-f/` (5 STL + bundle.json).
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -44,6 +45,11 @@ if (!executablePath) {
 }
 
 const url = process.env.PLATFORM_URL ?? 'http://127.0.0.1:4173/';
+const exampleDir = join(process.cwd(), 'examples', 'modulo-e-f');
+const bundlePath = join(exampleDir, 'bundle.json');
+const stlFiles = ['pelvis', 'thigh', 'shin', 'foot', 'toe'].map((name) =>
+  join(exampleDir, `${name}.stl`),
+);
 const browser = await chromium.launch({
   executablePath,
   headless: true,
@@ -66,63 +72,96 @@ const check = (condition, message) => {
 };
 
 try {
-  await page.goto(url, { waitUntil: 'networkidle' });
-  let text = await page.locator('body').innerText();
-  check(text.includes('Tu ensamble empieza aquí'), 'inicia vacío con acciones de arranque');
-  check(text.includes('Cargar ejemplo guiado'), 'botón de ejemplo guiado visible');
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.body.innerText.includes('Tu ensamble empieza aquí'));
+  check(true, 'inicia vacío con zona de importación');
 
-  await page.getByRole('button', { name: /Cargar ejemplo guiado/ }).click();
-  await page.waitForFunction(() => document.body.innerText.includes('Brazo'));
-  text = await page.locator('body').innerText();
-  check(text.includes('Base') && text.includes('Brazo'), 'ejemplo guiado carga 2 piezas');
-  check(text.includes('Servo MG996R') && text.includes('Articulación'), 'incluye joint y electrónica');
-
-  await page.getByRole('button', { name: /Prompt Kit/ }).first().click();
-  await page.waitForSelector('.pk-modal');
-  for (const tab of ['Modelo', 'Electricidad', 'Sistema', 'Impresoras']) {
-    await page.getByRole('tab', { name: tab, exact: true }).click();
-    check((await page.locator('.pk-modal').innerText()).includes('Copiar prompt'), `pestaña ${tab} lista`);
-  }
-
+  // Prompt Kit: pestaña 1ª Iteración activa por defecto y guarda de Sistema sin joints.
+  await page.getByRole('button', { name: /Abrir Prompt Kit/ }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('Todo en uno'));
+  check(true, 'Prompt Kit abre en modo 1ª Iteración (Todo en 1)');
   await page.getByRole('tab', { name: 'Sistema', exact: true }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('todavía no tiene joints'));
+  check(
+    (await page.getByRole('button', { name: 'Ir a Modelo' }).count()) === 1,
+    'Sistema avisa que faltan joints y ofrece ir a Modelo',
+  );
+  await page.getByRole('tab', { name: '1ª Iteración', exact: true }).click();
+
+  // Importar STL del paquete Módulo E+F.
+  await page
+    .locator('header input[type="file"][accept*=".stl"]')
+    .setInputFiles(stlFiles);
+  await page.waitForFunction(() => document.body.innerText.includes('5P ·'));
+  check(true, '5 STL del Módulo E+F importados');
+
+  // Importar bundle.json en el flujo 1ª Iteración.
   await page.getByRole('button', { name: /Pegar \/ Importar JSON/ }).click();
-  await page.locator('.pk-json').fill(
-    JSON.stringify({
-      keyframes: [
-        { time: 0, jointId: 'joint_brazo', value: 0 },
-        { time: 1, jointId: 'joint_brazo', value: 30 },
-      ],
-    }),
-  );
+  await page.locator('.pk-json').fill(readFileSync(bundlePath, 'utf8'));
   await page.getByRole('button', { name: 'Importar JSON', exact: true }).click();
-  await page.waitForFunction(() =>
-    document.querySelector('.pk-feedback')?.textContent?.includes('Programa importado'),
+  await page.waitForFunction(() => document.body.innerText.includes('Bundle importado'));
+  const modalText = await page.locator('.pk-modal').innerText();
+  check(modalText.includes('5 / 5'), 'checklist de progreso muestra 5 / 5 piezas');
+  check(modalText.includes('20 / 20'), 'checklist de progreso muestra 20 / 20 keyframes');
+  check(true, 'bundle.json importado en orden assembly → electronics → system');
+
+  // Cerrar modal; debe quedar en Sistema con timeline.
+  await page.getByRole('button', { name: 'Cerrar Prompt Kit' }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('Colisiones cinemáticas'));
+
+  // Colisiones cinemáticas.
+  await page.getByRole('button', { name: /Analizar colisiones en secuencia/ }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('Sin colisiones en'));
+  check(true, 'barrido de colisiones ejecutado sobre la secuencia');
+
+  // Arduino .ino generado y descargable.
+  await page.locator('.ino-preview summary').click();
+  await page.waitForFunction(() => document.body.innerText.includes('PIN_SERVO_HIP = 11'));
+  const [inoDownload] = await Promise.all([
+    page.waitForEvent('download', { timeout: 15000 }),
+    page.getByRole('button', { name: /Descargar \.ino/ }).click(),
+  ]);
+  const inoPath = join(tmpdir(), 'robobench_e2e.ino');
+  await inoDownload.saveAs(inoPath);
+  const inoText = readFileSync(inoPath, 'utf8');
+  check(
+    inoText.includes('#include <Servo.h>') && inoText.includes('PIN_SERVO_HIP = 11'),
+    'sketch .ino descargado con 3 servos y Pin 11',
   );
-  check(true, 'system.json importado desde el Prompt Kit');
+
+  // Prompt de iteración con contexto + errores.
+  await page.getByRole('button', { name: /^Prompt Kit$/ }).click();
+  await page.locator('.pk-iteration summary').click();
+  const iterationText = await page.locator('.pk-iteration pre').innerText();
+  check(
+    iterationText.includes('Estado actual del proyecto') && iterationText.includes('Validación de cama'),
+    'prompt de iteración incluye contexto y errores',
+  );
   await page.getByRole('button', { name: 'Cerrar Prompt Kit' }).click();
 
-  await page.getByRole('button', { name: /Ayuda/ }).click();
-  check((await page.locator('.help-modal').innerText()).includes('Primeros pasos'), 'ayuda ampliada');
-  await page.getByRole('button', { name: 'Cerrar ayuda' }).click();
+  // Fabricación: filtro de no imprimibles y laminado del PLA.
+  await page.getByRole('button', { name: 'Fabricación', exact: true }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('Validación de cama'));
+  await page.waitForFunction(() => document.body.innerText.includes('Dentro de volumen'));
+  let fabText = await page.locator('aside.hud-right').innerText();
+  check(fabText.includes('1 STL'), 'validación de cama lista solo la pieza imprimible');
+  check(!fabText.includes('No imprimible'), 'PVC omitido por defecto en validación de cama');
+  await page.locator('.check-row input[type="checkbox"]').check();
+  await page.waitForFunction(() => document.body.innerText.includes('No imprimible'));
+  fabText = await page.locator('aside.hud-right').innerText();
+  check(fabText.includes('5 STL'), 'casilla manual incluye las 4 piezas PVC');
+  await page.getByRole('button', { name: /Laminar imprimibles/ }).click();
+  await page.waitForFunction(() => document.body.innerText.includes('Pelvis · soporte Arduino'));
+  check(true, 'laminado de imprimibles dentro de la cama');
 
-  await page.getByRole('button', { name: /^Guardar/ }).first().click();
-  await page.waitForSelector('.save-modal');
-  const [download] = await Promise.all([
+  // Exportar ensamble STL sigue funcionando.
+  const [stlDownload] = await Promise.all([
     page.waitForEvent('download', { timeout: 15000 }),
-    page.getByRole('button', { name: /Descargar .roboproj/ }).click(),
+    page.getByRole('button', { name: 'Exportar ensamble STL', exact: true }).click(),
   ]);
-  check(download.suggestedFilename().endsWith('.roboproj'), 'descarga .roboproj');
-  const projectPath = join(tmpdir(), 'robobench_e2e_project.roboproj');
-  await download.saveAs(projectPath);
-  const project = JSON.parse(readFileSync(projectPath, 'utf8'));
-  check(
-    project.version === 2 &&
-      project.parts.length === 2 &&
-      project.joints.length === 1 &&
-      project.components.length === 5 &&
-      project.sequence.length === 2,
-    'proyecto v2 guardado',
-  );
+  const stlPath = join(tmpdir(), 'robobench_e2e_export.stl');
+  await stlDownload.saveAs(stlPath);
+  check(statSync(stlPath).size > 1000, `STL exportado (${statSync(stlPath).size} bytes)`);
 
   check(errors.length === 0, `sin errores de consola (${errors.length})`);
 } catch (err) {

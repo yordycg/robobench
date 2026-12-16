@@ -5,6 +5,7 @@ import {
   createProject,
   defaultTransform,
   parseProject,
+  replacePartMesh,
   safeFileName,
   serializeProject,
 } from '../src/lib/project2';
@@ -92,6 +93,25 @@ describe('proyecto v2', () => {
     expect(new Uint8Array(base64ToArrayBuffer(arrayBufferToBase64(buffer)))).toEqual(
       new Uint8Array([0, 1, 2, 3, 4]),
     );
+  });
+
+  it('reemplaza la malla conservando id, material y transformación', () => {
+    const original = part();
+    const metrics = {
+      ...original.metrics,
+      triangles: 99,
+      volumeMm3: 2000,
+      bboxMin: [-1, -2, -3] as [number, number, number],
+      bboxMax: [4, 5, 6] as [number, number, number],
+    };
+    const replaced = replacePartMesh(original, 'nuevaMallaBase64', metrics);
+    expect(replaced.id).toBe(original.id);
+    expect(replaced.name).toBe(original.name);
+    expect(replaced.material).toBe(original.material);
+    expect(replaced.transform).toEqual(original.transform);
+    expect(replaced.stlBase64).toBe('nuevaMallaBase64');
+    expect(replaced.metrics).toEqual(metrics);
+    expect(original.stlBase64).toBe('AAECAwQ=');
   });
 
   it('genera nombres de archivo seguros', () => {

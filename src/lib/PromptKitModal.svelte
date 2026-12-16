@@ -1,12 +1,16 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import type { Project } from './model';
+  import type { CollisionSweepResult, PowerCheck } from './analysis';
   import {
+    buildBundlePrompt,
     buildElectronicsPrompt,
+    buildIterationPrompt,
     buildModelPrompt,
     buildPrinterPrompt,
     buildSystemPrompt,
     type ImportResult,
+    type IterationBedIssue,
     type ModelPromptFormat,
     type PromptTab,
   } from './prompts';
@@ -14,7 +18,12 @@
   interface Props {
     tab?: PromptTab;
     project: Project;
+    powerChecks?: PowerCheck[];
+    collisions?: CollisionSweepResult | null;
+    bedIssues?: IterationBedIssue[];
+    printerName?: string;
     onClose: () => void;
+    onImportBundle: (text: string) => ImportResult;
     onImportAssembly: (text: string) => ImportResult;
     onImportElectronics: (text: string) => ImportResult;
     onImportSystem: (text: string) => ImportResult;
@@ -22,9 +31,14 @@
   }
 
   let {
-    tab = $bindable<PromptTab>('model'),
+    tab = $bindable<PromptTab>('bundle'),
     project,
+    powerChecks = [],
+    collisions = null,
+    bedIssues = [],
+    printerName,
     onClose,
+    onImportBundle,
     onImportAssembly,
     onImportElectronics,
     onImportSystem,
@@ -38,6 +52,14 @@
     jsonName: string;
     placeholder: string;
   }> = [
+    {
+      id: 'bundle',
+      label: '1ª Iteración',
+      description:
+        'Todo en uno: pide a la IA los STL en mm, Z arriba y un único bundle.json con assembly, electronics y system.',
+      jsonName: 'bundle.json',
+      placeholder: '{"assembly": {...}, "electronics": {...}, "system": {...}}',
+    },
     {
       id: 'model',
       label: 'Modelo',
@@ -72,18 +94,25 @@
     },
   ];
 
+  let bundleGoal = $state('');
+  let bundleFormat = $state<ModelPromptFormat>('any');
   let modelGoal = $state('');
   let modelFormat = $state<ModelPromptFormat>('any');
   let electronicsGoal = $state('');
   let systemGoal = $state('');
   let printerQuery = $state('');
+  let iterationChange = $state('');
   let pasteOpen = $state(false);
   let pasteText = $state('');
   let feedback = $state<ImportResult | null>(null);
+  let bundleExpected = $state<ImportResult['expected'] | null>(null);
   let fileInput = $state<HTMLInputElement | undefined>();
 
   let activeTab = $derived(TABS.find((item) => item.id === tab) ?? TABS[0]);
   let prompt = $derived.by(() => {
+    if (tab === 'bundle') {
+      return buildBundlePrompt({ goal: bundleGoal, format: bundleFormat });
+    }
     if (tab === 'model') {
       return buildModelPrompt({ goal: modelGoal, format: modelFormat });
     }
@@ -98,6 +127,24 @@
     }
     return buildPrinterPrompt({ query: printerQuery });
   });
+
+  const iterationPrompt = $derived(
+    buildIterationPrompt({
+      project,
+      change: iterationChange,
+      powerChecks,
+      collisions,
+      bedIssues,
+      printerName,
+    }),
+  );
+
+  const progressRows = $derived([
+    { label: 'Piezas', actual: project.parts.length, expected: bundleExpected?.parts },
+    { label: 'Joints', actual: project.joints.length, expected: bundleExpected?.joints },
+    { label: 'Componentes', actual: project.components.length, expected: bundleExpected?.components },
+    { label: 'Keyframes', actual: project.sequence.length, expected: bundleExpected?.keyframes },
+  ]);
 
   function selectTab(next: PromptTab) {
     tab = next;
@@ -124,20 +171,36 @@
     return ok;
   }
 
-  async function copyPrompt() {
+  async function copyText(text: string, okMessage: string) {
     try {
       if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(prompt);
-        feedback = { ok: true, message: 'Prompt copiado al portapapeles' };
+        await navigator.clipboard.writeText(text);
+        feedback = { ok: true, message: okMessage };
         return;
       }
     } catch {
       /* file:// o permiso denegado: probar fallback */
     }
-    const ok = fallbackCopy(prompt);
+    const ok = fallbackCopy(text);
     feedback = ok
-      ? { ok: true, message: 'Prompt copiado al portapapeles' }
+      ? { ok: true, message: okMessage }
       : { ok: false, message: 'No se pudo copiar; selecciona el texto del prompt manualmente' };
+  }
+
+  async function copyPrompt() {
+    if (tab === 'system' && project.joints.length === 0) {
+      feedback = {
+        ok: false,
+        message:
+          'Aún no hay joints en el proyecto. Importa los STL/asamblea y crea o importa los joints en Modelo antes de pedir la secuencia.',
+      };
+      return;
+    }
+    await copyText(prompt, 'Prompt copiado al portapapeles');
+  }
+
+  async function copyIteration() {
+    await copyText(iterationPrompt, 'Contexto + errores copiado al portapapeles');
   }
 
   async function readJsonFile(event: Event) {
@@ -162,15 +225,18 @@
       return;
     }
     const result =
-      tab === 'model'
-        ? onImportAssembly(text)
-        : tab === 'electronics'
-          ? onImportElectronics(text)
-          : tab === 'system'
-            ? onImportSystem(text)
-            : onImportPrinter(text);
+      tab === 'bundle'
+        ? onImportBundle(text)
+        : tab === 'model'
+          ? onImportAssembly(text)
+          : tab === 'electronics'
+            ? onImportElectronics(text)
+            : tab === 'system'
+              ? onImportSystem(text)
+              : onImportPrinter(text);
     feedback = result;
     if (result.ok) {
+      if (tab === 'bundle') bundleExpected = result.expected ?? null;
       pasteText = '';
       pasteOpen = false;
     }
@@ -214,7 +280,40 @@
     <div class="pk-body">
       <p class="pk-lede">{activeTab.description}</p>
 
-      {#if tab === 'model'}
+      {#if tab === 'bundle'}
+        <label class="pk-field">
+          ¿Qué mecanismo completo quieres diseñar? (opcional)
+          <input
+            bind:value={bundleGoal}
+            placeholder="Ej. extremidad inferior de 42 cm con 4 joints, tubos PVC y 3 servos"
+          />
+        </label>
+        <label class="pk-field">
+          Formato de salida de los STL
+          <select bind:value={bundleFormat}>
+            <option value="any">Sin preferencia (la IA elige)</option>
+            <option value="build123d">build123d (Python)</option>
+            <option value="cad">Guía CAD paramétrico (FreeCAD / Fusion)</option>
+          </select>
+        </label>
+        <p class="pk-note">
+          Salida esperada: los archivos <code>.stl</code> (mm, Z arriba) + un único{' '}
+          <code>bundle.json</code> con <code>assembly</code>, <code>electronics</code> y{' '}
+          <code>system</code>. Importa primero los STL y luego pega el bundle aquí; se aplica en
+          orden: piezas → joints → electrónica → secuencia.
+        </p>
+        <div class="pk-checklist" aria-label="Progreso de importación">
+          <span class="pk-checklist-title">Progreso del proyecto</span>
+          {#each progressRows as row}
+            {@const done = row.expected !== undefined ? row.actual >= row.expected : row.actual > 0}
+            <div class="pk-check-row" class:done>
+              <span class="pk-check-mark">{done ? '✓' : '○'}</span>
+              <span>{row.label}</span>
+              <b>{row.actual}{row.expected !== undefined ? ` / ${row.expected}` : ''}</b>
+            </div>
+          {/each}
+        </div>
+      {:else if tab === 'model'}
         <label class="pk-field">
           ¿Qué mecanismo quieres diseñar? (opcional)
           <input
@@ -248,6 +347,17 @@
           actual por la del JSON y valida alimentación externa, cables y pines.
         </p>
       {:else if tab === 'system'}
+        {#if project.joints.length === 0}
+          <div class="pk-warning" role="alert">
+            <p>
+              Este proyecto todavía no tiene joints. El prompt de Sistema necesita los joints y sus
+              rangos para generar keyframes válidos.
+            </p>
+            <button class="pk-btn ghost small" onclick={() => selectTab('model')}>
+              Ir a Modelo
+            </button>
+          </div>
+        {/if}
         <label class="pk-field">
           ¿Qué movimiento o secuencia quieres reproducir? (opcional)
           <input
@@ -325,6 +435,28 @@
               Limpiar
             </button>
           </div>
+        </div>
+      {/if}
+
+      {#if tab !== 'printer'}
+        <div class="pk-iteration">
+          <div class="pk-section-title">Iterar con la IA (contexto + errores)</div>
+          <label class="pk-field">
+            ¿Qué quieres corregir o cambiar?
+            <input
+              bind:value={iterationChange}
+              placeholder="Ej. la pieza X choca con Y; cambia el rango del joint o reemplaza este STL..."
+            />
+          </label>
+          <div class="pk-actions">
+            <button class="pk-btn ghost small" onclick={copyIteration}>
+              Copiar contexto + errores
+            </button>
+          </div>
+          <details class="pk-preview">
+            <summary>Ver prompt de iteración</summary>
+            <pre>{iterationPrompt}</pre>
+          </details>
         </div>
       {/if}
 
@@ -566,6 +698,71 @@
     color: var(--bad, #f87171);
     border-color: rgba(248, 113, 113, 0.35);
     background: rgba(248, 113, 113, 0.08);
+  }
+  .pk-checklist {
+    display: grid;
+    gap: 3px;
+    padding: 8px;
+    border: 1px solid var(--rule-strong, #3a404a);
+    border-radius: 5px;
+    background: var(--surface, #25282d);
+    font-size: 11px;
+  }
+  .pk-checklist-title {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted, #9398a1);
+    margin-bottom: 2px;
+  }
+  .pk-check-row {
+    display: grid;
+    grid-template-columns: 16px 1fr auto;
+    gap: 6px;
+    align-items: center;
+    color: var(--muted, #9398a1);
+  }
+  .pk-check-row b {
+    font: 11px var(--mono, monospace);
+    font-weight: 500;
+    color: var(--ink-2, #c5c8ce);
+  }
+  .pk-check-row.done {
+    color: var(--ink, #ecece8);
+  }
+  .pk-check-row.done .pk-check-mark {
+    color: var(--ok, #34d399);
+  }
+  .pk-warning {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid rgba(229, 181, 79, 0.45);
+    border-radius: 5px;
+    background: rgba(229, 181, 79, 0.08);
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--warn, #e5b54f);
+  }
+  .pk-warning p {
+    margin: 0;
+  }
+  .pk-warning .pk-btn {
+    justify-self: start;
+    color: var(--ink, #ecece8);
+  }
+  .pk-iteration {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--rule-strong, #3a404a);
+    border-radius: 5px;
+    background: var(--surface, #25282d);
+  }
+  .pk-section-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink-2, #c5c8ce);
   }
   .pk-preview summary {
     cursor: pointer;

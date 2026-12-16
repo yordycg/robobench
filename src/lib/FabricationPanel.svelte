@@ -10,8 +10,10 @@
   import type { ParsedGcode } from './gcode';
   import {
     FILAMENT_PRESETS,
+    isPrintableMaterial,
     type FilamentType,
     type PrintSettings,
+    type SliceScope,
   } from './slicer';
 
   interface Props {
@@ -27,11 +29,13 @@
     gcodeStep: number;
     gcodePlaying: boolean;
     gcodeSpeed: number;
+    sliceScope: SliceScope;
     onSelectPrinter: (id: string) => void;
     onAddPrinter: (printer: PrinterProfile) => void;
     onUpdatePrinter: (patch: Partial<PrinterProfile>) => void;
     onUpdatePrintSettings: (patch: Partial<PrintSettings>) => void;
-    onSliceProject: () => void;
+    onSliceScopeChange: (scope: SliceScope) => void;
+    onSliceProject: (scope: SliceScope) => void;
     onDownloadGcode: () => void;
     onLoadGcode: (file: File) => void;
     onClearGcode: () => void;
@@ -56,10 +60,12 @@
     gcodeStep,
     gcodePlaying,
     gcodeSpeed,
+    sliceScope,
     onSelectPrinter,
     onAddPrinter,
     onUpdatePrinter,
     onUpdatePrintSettings,
+    onSliceScopeChange,
     onSliceProject,
     onDownloadGcode,
     onLoadGcode,
@@ -83,9 +89,28 @@
   let newNozzle = $state(0.4);
   let newMaxNozzle = $state(250);
   let newMaxBed = $state(100);
+  let includeNonPrintableBed = $state(false);
 
   const activePrinter = $derived(
     printers.find((p) => p.id === selectedPrinterId) ?? printers[0],
+  );
+
+  const nonPrintableCount = $derived(
+    parts.filter((p) => !isPrintableMaterial(p.material)).length,
+  );
+
+  const listedParts = $derived(
+    includeNonPrintableBed
+      ? parts
+      : parts.filter((p) => isPrintableMaterial(p.material)),
+  );
+
+  const selectedPart = $derived(
+    selected?.type === 'part' ? parts.find((p) => p.id === selected.id) ?? null : null,
+  );
+
+  const selectedPrintable = $derived(
+    !!selectedPart && isPrintableMaterial(selectedPart.material),
   );
 
   const currentLayerIndex = $derived.by(() => {
@@ -406,19 +431,23 @@
 
 {#if parts.length > 0}
   <div class="section">
-    <div class="panel-head"><span class="panel-title">Validación de cama</span><span class="kind">{parts.length} STL</span></div>
+    <div class="panel-head"><span class="panel-title">Validación de cama</span><span class="kind">{listedParts.length} STL</span></div>
     <table class="bom">
-      <thead><tr><th>Pieza</th><th>Cotas (mm)</th><th class="num">Estado</th></tr></thead>
+      <thead><tr><th>Pieza</th><th>Material</th><th>Cotas (mm)</th><th class="num">Estado</th></tr></thead>
       <tbody>
-        {#each parts as part}
+        {#each listedParts as part}
+          {@const printable = isPrintableMaterial(part.material)}
           {@const raw = bboxSize(part)}
           {@const size = [raw[0] * part.transform.scale[0], raw[1] * part.transform.scale[1], raw[2] * part.transform.scale[2]] as [number, number, number]}
           {@const fit = checkBedFit(size, activePrinter)}
           <tr>
             <td>{part.name}</td>
+            <td>{materialById(part.material).name}</td>
             <td>{size.map((n) => n.toFixed(0)).join('×')}</td>
             <td class="num">
-              {#if fit.fits}
+              {#if !printable}
+                <span class="badge warn">No imprimible</span>
+              {:else if fit.fits}
                 <span class="badge ok">Cabe</span>
               {:else if fit.fitsRotated90}
                 <span class="badge warn">Rotar 90°</span>
@@ -430,6 +459,12 @@
         {/each}
       </tbody>
     </table>
+    {#if nonPrintableCount > 0}
+      <label class="check-row">
+        <input type="checkbox" bind:checked={includeNonPrintableBed} />
+        Incluir {nonPrintableCount} pieza(s) no imprimible(s) (PVC / acero / aluminio)
+      </label>
+    {/if}
   </div>
 {/if}
 
@@ -441,10 +476,34 @@
 
   <input bind:this={gcodeInput} type="file" accept=".gcode,.gco,.txt" hidden onchange={handleGcodeFiles} />
 
+  {#if parts.length > 0}
+    <label class="field">
+      Alcance de laminado
+      <select
+        value={sliceScope}
+        onchange={(e) => onSliceScopeChange((e.currentTarget as HTMLSelectElement).value as SliceScope)}
+      >
+        <option value="all">Todas las imprimibles</option>
+        <option value="selected" disabled={!selectedPrintable}>
+          Pieza seleccionada{selectedPart ? `: ${selectedPart.name}` : ' (ninguna)'}
+        </option>
+      </select>
+    </label>
+    {#if sliceScope === 'selected' && !selectedPrintable}
+      <p class="note">
+        Selecciona una pieza imprimible en el visor (las de PVC, acero o aluminio se omiten).
+      </p>
+    {/if}
+  {/if}
+
   <div class="row-actions">
     {#if parts.length > 0}
-      <button class="primary small" onclick={onSliceProject}>
-        Laminar STL
+      <button
+        class="primary small"
+        onclick={() => onSliceProject(sliceScope)}
+        disabled={sliceScope === 'selected' && !selectedPrintable}
+      >
+        {sliceScope === 'selected' ? 'Laminar pieza' : 'Laminar imprimibles'}
       </button>
     {/if}
     <button class={parts.length > 0 ? 'ghost small' : 'primary small'} onclick={() => gcodeInput.click()}>
@@ -715,6 +774,19 @@
   .badge.warn { background: rgba(216, 150, 20, 0.18); color: var(--warn, #e5b54f); }
   .badge.err { background: rgba(216, 68, 68, 0.18); color: var(--bad, #f08c8c); }
   .err-txt { color: var(--bad, #f08c8c); }
+  .check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 7px;
+    font-size: 10.5px;
+    color: var(--muted);
+    line-height: 1.35;
+  }
+  .check-row input {
+    margin: 1px 0 0;
+    accent-color: var(--accent);
+  }
   table.bom { width: 100%; border-collapse: collapse; font-size: 11px; }
   table.bom th, table.bom td { text-align: left; padding: 3px 3px; border-bottom: 1px solid var(--rule); }
   table.bom th { color: var(--muted); font-weight: 500; font-size: 10px; }

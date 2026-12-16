@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { BoxGeometry } from 'three';
 import {
+  analyzeCollisionSweep,
   bboxSize,
+  checkCollisions,
   checkPower,
   computeMetrics,
   interpolatePose,
@@ -108,6 +110,82 @@ describe('joints', () => {
     expect(interpolatePose(joints, frames, 0.5).j1).toBeCloseTo(45, 3);
     expect(interpolatePose(joints, frames, 2).j1).toBe(90);
     expect(interpolatePose(joints, frames, -1).j1).toBe(0);
+  });
+});
+
+function solidPart(
+  id: string,
+  size: [number, number, number],
+  position: [number, number, number] = [0, 0, 0],
+): Part {
+  const geometry = new BoxGeometry(size[0], size[1], size[2]);
+  const metrics = computeMetrics(geometry);
+  geometry.dispose();
+  return {
+    id,
+    name: id,
+    stlBase64: 'AA==',
+    color: [200, 200, 200],
+    material: 'pla',
+    density: 1.24,
+    transform: { position, rotation: [0, 0, 0], scale: [1, 1, 1] },
+    metrics,
+    visible: true,
+  };
+}
+
+describe('colisiones cinemáticas', () => {
+  it('detecta solape entre cajas y respeta el margen', () => {
+    const a = solidPart('a', [10, 10, 10], [0, 0, 0]);
+    const b = solidPart('b', [10, 10, 10], [8, 0, 0]);
+    const hits = checkCollisions([a, b], []);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ a: 'a', b: 'b' });
+    expect(hits[0].penetrationMm).toBeCloseTo(2, 3);
+
+    expect(checkCollisions([a, b], [], {}, { marginMm: 2 })).toHaveLength(0);
+    expect(checkCollisions([a, b], [], {}, { marginMm: 1 })[0]?.penetrationMm).toBeCloseTo(1, 3);
+
+    const far = solidPart('c', [10, 10, 10], [30, 0, 0]);
+    expect(checkCollisions([a, far], [])).toHaveLength(0);
+  });
+
+  it('ignora pares padre-hijo directos salvo que se desactive', () => {
+    const base = solidPart('base', [10, 10, 10], [0, 0, 0]);
+    const arm = solidPart('arm', [10, 10, 10], [0, 0, 0]);
+    const joints: Joint[] = [joint('j_arm', 'arm', 'base')];
+    expect(checkCollisions([base, arm], joints)).toHaveLength(0);
+    expect(checkCollisions([base, arm], joints, {}, { ignoreParentChild: false })).toHaveLength(1);
+  });
+
+  it('barre la secuencia y reporta tiempo, ángulos y penetración máxima', () => {
+    const arm = solidPart('arm', [4, 4, 4], [10, 0, 0]);
+    const obstacle = solidPart('obstacle', [4, 4, 4], [0, 10, 0]);
+    const rotJoint: Joint = {
+      id: 'j_arm',
+      name: 'Brazo',
+      partId: 'arm',
+      parentId: null,
+      pivot: [0, 0, 0],
+      axis: 'z',
+      min: -180,
+      max: 180,
+      value: 0,
+    };
+    const sequence: Keyframe[] = [
+      { id: 'k1', time: 0, jointId: 'j_arm', value: 0 },
+      { id: 'k2', time: 1, jointId: 'j_arm', value: 90 },
+    ];
+    const result = analyzeCollisionSweep([arm, obstacle], [rotJoint], sequence, { stepS: 0.05 });
+    expect(result.events).toHaveLength(1);
+    const ev = result.events[0];
+    expect(ev.a).toBe('arm');
+    expect(ev.b).toBe('obstacle');
+    expect(ev.firstTime).toBeGreaterThan(0);
+    expect(ev.firstTime).toBeLessThan(1);
+    expect(ev.maxPenetrationMm).toBeGreaterThan(3.5);
+    expect(ev.jointAngles.j_arm).toBeGreaterThan(0);
+    expect(ev.jointAngles.j_arm).toBeLessThanOrEqual(90);
   });
 });
 

@@ -4,6 +4,7 @@ import {
   applyElectronicsSpec,
   applySystemSpec,
   parseAssemblyJson,
+  parseBundleJson,
   parseElectronicsJson,
   parseSystemJson,
 } from '../src/lib/contracts';
@@ -292,6 +293,43 @@ describe('system.json', () => {
     expect(result.keyframes).toHaveLength(3);
     expect(result.keyframes.every((k) => k.jointId === 'j1')).toBe(true);
     expect(result.project.sequence.map((k) => k.value)).toEqual([0, 45, 0]);
+  });
+
+  it('parsea bundle.json con assembly, electronics y system en un solo paso', () => {
+    const bundle = parseBundleJson(
+      JSON.stringify({
+        assembly: JSON.parse(assemblyJson),
+        electronics: JSON.parse(electronicsJson),
+        system: {
+          name: 'Marcha',
+          keyframes: [{ time: 0, jointId: 'j_brazo', value: 0 }],
+        },
+      }),
+    );
+    expect(bundle.assembly.parts).toHaveLength(2);
+    expect(bundle.assembly.joints).toHaveLength(1);
+    expect(bundle.electronics?.components).toHaveLength(5);
+    expect(bundle.system?.keyframes).toHaveLength(1);
+  });
+
+  it('bundle.json exige assembly y valida las secciones anidadas', () => {
+    expect(() => parseBundleJson(JSON.stringify({ electronics: {} }))).toThrow(/assembly/i);
+    expect(() =>
+      parseBundleJson(
+        JSON.stringify({
+          assembly: JSON.parse(assemblyJson),
+          electronics: { components: [{ id: 'x', kind: 'motor_dc' }], wires: [] },
+        }),
+      ),
+    ).toThrow(/kind inválido/i);
+    expect(() =>
+      parseBundleJson(
+        JSON.stringify({
+          assembly: JSON.parse(assemblyJson),
+          system: { keyframes: [{ time: -1, jointId: 'j_brazo', value: 0 }] },
+        }),
+      ),
+    ).toThrow(/time inválido/i);
   });
 
   it('informa joints inexistentes y valida tiempos', () => {
