@@ -67,6 +67,53 @@ describe('proyecto v2', () => {
     expect(parseProject(serializeProject(project))).toEqual(project);
   });
 
+  it('serializa joints con varias piezas rígidas', () => {
+    const project: Project = {
+      ...createProject(),
+      name: 'Grupo',
+      parts: [part(), { ...part(), id: 'part_2', name: 'pieza 2' }],
+      joints: [
+        {
+          id: 'j1',
+          name: 'Grupo rígido',
+          partId: 'part_1',
+          partIds: ['part_1', 'part_2'],
+          parentId: null,
+          pivot: [0, 0, 0],
+          axis: 'y',
+          min: -20,
+          max: 90,
+          value: 10,
+        },
+      ],
+    };
+    const parsed = parseProject(serializeProject(project));
+    expect(parsed.joints[0].partIds).toEqual(['part_1', 'part_2']);
+    expect(parsed).toEqual(project);
+  });
+
+  it('rechaza un joint con miembro de grupo inexistente', () => {
+    const project: Project = {
+      ...createProject(),
+      parts: [part()],
+      joints: [
+        {
+          id: 'j1',
+          name: 'MCP',
+          partId: 'part_1',
+          partIds: ['part_1', 'fantasma'],
+          parentId: null,
+          pivot: [0, 0, 0],
+          axis: 'y',
+          min: 0,
+          max: 90,
+          value: 0,
+        },
+      ],
+    };
+    expect(() => parseProject(serializeProject(project))).toThrow(/Joint sin pieza/);
+  });
+
   it('rechaza un joint con pieza inexistente', () => {
     const project: Project = {
       ...createProject(),

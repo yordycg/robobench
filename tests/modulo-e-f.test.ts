@@ -19,7 +19,7 @@ import {
 import { BASE_PRINTERS, checkBedFit } from '../src/lib/printers';
 import { createProject, defaultTransform } from '../src/lib/project2';
 import { DEFAULT_PRINT_SETTINGS, slicePartsToGcode } from '../src/lib/slicer';
-import { MATERIALS, type Part, type Project } from '../src/lib/model';
+import { MATERIALS, jointPartIds, type Part, type Project } from '../src/lib/model';
 
 const exampleDir = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -28,8 +28,9 @@ const exampleDir = join(
   'modulo-e-f',
 );
 
+const bundle = parseBundleJson(readFileSync(join(exampleDir, 'bundle.json'), 'utf8'));
+
 function loadModuloEFProject(): Project {
-  const bundle = parseBundleJson(readFileSync(join(exampleDir, 'bundle.json'), 'utf8'));
   const loader = new STLLoader();
   const parts: Part[] = bundle.assembly.parts.map((spec, index) => {
     const fileName = spec.file!;
@@ -65,25 +66,56 @@ function loadModuloEFProject(): Project {
   return project;
 }
 
-describe('paquete real Módulo E + Módulo F', () => {
-  it('contiene STL separados y bundle.json con 4 joints y electrónica 6V', () => {
-    const bundle = parseBundleJson(readFileSync(join(exampleDir, 'bundle.json'), 'utf8'));
-    expect(bundle.assembly.parts).toHaveLength(5);
+describe('paquete real Módulo E + Módulo F (fiel)', () => {
+  it('contiene 20 STL separados, receta de geometría y 4 joints con grupos rígidos', () => {
+    expect(bundle.assembly.parts).toHaveLength(20);
     expect(bundle.assembly.joints).toHaveLength(4);
     for (const part of bundle.assembly.parts) {
-      expect(statSync(join(exampleDir, part.file!)).size).toBeGreaterThan(1000);
+      expect(statSync(join(exampleDir, part.file!)).size).toBeGreaterThan(100);
+      expect(part.geometry?.shapes.length).toBeGreaterThan(0);
     }
     const project = loadModuloEFProject();
-    expect(project.parts).toHaveLength(5);
+    expect(project.parts).toHaveLength(20);
     expect(project.joints.map((j) => j.id)).toEqual(['j_hip', 'j_knee', 'j_ankle', 'j_toe']);
+    const hipMemberNames = jointPartIds(project.joints[0]).map(
+      (id) => project.parts.find((p) => p.id === id)?.name,
+    );
+    expect(hipMemberNames).toEqual([
+      'Muslo PVC',
+      'Carcasa bisagra cadera',
+      'Pin bisagra cadera',
+      'Clips guía-cables muslo',
+      'Cuello PVC cadera',
+    ]);
+    const toeMemberNames = jointPartIds(project.joints[3]).map(
+      (id) => project.parts.find((p) => p.id === id)?.name,
+    );
+    expect(toeMemberNames).toContain('Tubo puntera PVC');
     expect(project.components).toHaveLength(7);
     expect(project.sequence).toHaveLength(20);
-    // Materiales PVC respetados y masa total coherente (>0).
-    expect(project.parts.find((p) => p.name === 'Muslo PVC')?.material).toBe('pvc');
-    expect(project.parts.find((p) => p.name === 'Pelvis · soporte Arduino')?.material).toBe('pla');
+    const byName = new Map(project.parts.map((p) => [p.name, p]));
+    expect(byName.get('Muslo PVC')?.material).toBe('pvc');
+    expect(byName.get('Carcasa bisagra rodilla')?.material).toBe('pla');
+    expect(byName.get('Pelvis · soporte Arduino')?.material).toBe('pla');
   });
 
-  it('pasa chequeo eléctrico sin errores (Pin ~11, bus 6V, fusible y GND común)', () => {
+  it('genera las 20 piezas solo con bundle.json (geometry.shapes, sin STL)', () => {
+    const assembly = applyAssemblySpec(
+      { ...createProject(), name: 'Receta' },
+      bundle.assembly,
+    );
+    expect(assembly.complete).toBe(true);
+    expect(assembly.missing).toEqual([]);
+    expect(assembly.generatedParts).toBe(20);
+    expect(assembly.project.parts).toHaveLength(20);
+    expect(assembly.project.joints).toHaveLength(4);
+    for (const part of assembly.project.parts) {
+      expect(part.stlBase64.length).toBeGreaterThan(100);
+      expect(part.metrics.volumeMm3).toBeGreaterThan(0);
+    }
+  });
+
+  it('pasa chequeo eléctrico sin errores (Pin ~11, bus 6V 8A, fusible y GND común)', () => {
     const project = loadModuloEFProject();
     expect(checkPower(project.components, project.wires)).toEqual([]);
     const hipSignal = project.wires.find(
@@ -91,9 +123,11 @@ describe('paquete real Módulo E + Módulo F', () => {
     );
     expect(hipSignal).toBeDefined();
     expect([hipSignal?.a, hipSignal?.b]).toContain('uno:d11');
+    const power = project.components.find((c) => c.kind === 'power_5v');
+    expect(power?.props).toMatchObject({ voltage: 6, currentA: 8 });
   });
 
-  it('no reporta colisiones en la secuencia de marcha', () => {
+  it('no reporta colisiones en la secuencia de marcha (grupos rígidos ignorados)', () => {
     const project = loadModuloEFProject();
     const sweep = analyzeCollisionSweep(project.parts, project.joints, project.sequence, {
       stepS: 0.1,
@@ -102,22 +136,23 @@ describe('paquete real Módulo E + Módulo F', () => {
     expect(sweep.events).toEqual([]);
   });
 
-  it('lamina solo piezas imprimibles y reporta los tubos PVC omitidos', () => {
+  it('lamina solo las 7 piezas imprimibles y reporta 13 no imprimibles omitidas', () => {
     const project = loadModuloEFProject();
     const printer = BASE_PRINTERS.find((p) => p.id === 'anet-et4-pro')!;
-    const pelvis = project.parts.find((p) => p.material === 'pla')!;
-    const size = bboxSize(pelvis);
-    expect(checkBedFit(size, printer).fits).toBe(true);
+    const printable = project.parts.filter((p) => ['pla', 'petg', 'tpu'].includes(p.material));
+    expect(printable).toHaveLength(7);
+    for (const part of printable) {
+      expect(checkBedFit(bboxSize(part), printer).fits).toBe(true);
+    }
 
     const result = slicePartsToGcode(project.parts, printer, {
       ...DEFAULT_PRINT_SETTINGS,
       layerHeightMm: 0.5,
       infillPct: 0,
     });
-    expect(result.partCount).toBe(1);
-    expect(result.partNames).toEqual(['Pelvis · soporte Arduino']);
-    expect(result.skippedNonPrintable).toHaveLength(4);
-    expect(result.parsed.stats.layerCount).toBeGreaterThan(50);
+    expect(result.partCount).toBe(7);
+    expect(result.skippedNonPrintable).toHaveLength(13);
+    expect(result.parsed.stats.layerCount).toBeGreaterThan(20);
     const [bx, by, bz] = printer.buildVolume;
     expect(result.parsed.stats.min[0]).toBeGreaterThanOrEqual(0);
     expect(result.parsed.stats.max[0]).toBeLessThanOrEqual(bx);

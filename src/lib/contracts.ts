@@ -2,18 +2,25 @@ import {
   COMPONENT_PRESETS,
   MATERIALS,
   componentPreset,
+  jointPartIds,
   materialById,
   type Component,
   type ComponentKind,
   type Joint,
   type JointAxis,
   type Keyframe,
+  type Part,
   type PartTransform,
   type Project,
   type Vec3,
   type Wire,
 } from './model';
 import { wouldCycle } from './analysis';
+import {
+  generatePartMesh,
+  parseGeometrySpec,
+  type GeometrySpec,
+} from './geometry';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -59,12 +66,16 @@ export interface AssemblyPartSpec {
   density?: number;
   color?: Vec3;
   transform?: Partial<PartTransform>;
+  /** Receta paramétrica opcional para generar el STL localmente. */
+  geometry?: GeometrySpec;
 }
 
 export interface AssemblyJointSpec {
   id?: string;
   name?: string;
   part: string;
+  /** Piezas rígidas adicionales movidas por el mismo joint. */
+  parts?: string[];
   parent?: string | null;
   pivot: Vec3;
   axis: JointAxis;
@@ -91,9 +102,13 @@ export function parseAssemblyJson(text: string): AssemblySpec {
     const file = asOptionalString(item.file);
     const name = asOptionalString(item.name);
     const id = asOptionalString(item.id);
+    const hasGeometry = item.geometry !== undefined;
     if (!file && !name && !id) {
       throw new Error(`assembly.json: "${label}" necesita al menos "file", "name" o "id"`);
     }
+    const geometry = hasGeometry
+      ? parseGeometrySpec(item.geometry, `assembly.json: geometry de "${label}"`)
+      : undefined;
     let material: string | undefined;
     if (item.material !== undefined) {
       if (typeof item.material !== 'string') {
@@ -148,6 +163,7 @@ export function parseAssemblyJson(text: string): AssemblySpec {
       density: isFiniteNumber(item.density) ? item.density : undefined,
       color,
       transform,
+      ...(geometry ? { geometry } : {}),
     };
   });
 
@@ -166,11 +182,30 @@ export function parseAssemblyJson(text: string): AssemblySpec {
     if (!isRecord(item)) throw new Error(`assembly.json: joints[${index}] debe ser un objeto`);
     const name = asOptionalString(item.name);
     const label = name ?? `joint ${index + 1}`;
-    const part = asOptionalString(item.part);
-    if (!part) throw new Error(`assembly.json: "${label}" requiere "part"`);
-    if (!partKeys.has(norm(part)) && !partKeys.has(norm(baseName(part)))) {
-      throw new Error(`assembly.json: "${label}" referencia una pieza inexistente en parts: "${part}"`);
+    const rawRefs =
+      item.parts !== undefined
+        ? item.parts
+        : item.part !== undefined
+          ? [item.part]
+          : [];
+    if (!Array.isArray(rawRefs) || rawRefs.length === 0) {
+      throw new Error(`assembly.json: "${label}" requiere "part" o "parts"`);
     }
+    const refs = rawRefs.map((ref, refIndex) => {
+      const value = asOptionalString(ref);
+      if (!value) {
+        throw new Error(`assembly.json: "${label}" tiene una pieza inválida en parts[${refIndex}]`);
+      }
+      return value;
+    });
+    for (const partRef of refs) {
+      if (!partKeys.has(norm(partRef)) && !partKeys.has(norm(baseName(partRef)))) {
+        throw new Error(
+          `assembly.json: "${label}" referencia una pieza inexistente en parts: "${partRef}"`,
+        );
+      }
+    }
+    const part = refs[0];
     let parent: string | null | undefined;
     if (item.parent !== undefined && item.parent !== null) {
       if (typeof item.parent !== 'string' || !item.parent.trim()) {
@@ -200,6 +235,7 @@ export function parseAssemblyJson(text: string): AssemblySpec {
       id: asOptionalString(item.id),
       name,
       part,
+      ...(refs.length > 1 ? { parts: refs } : {}),
       parent,
       pivot: asVec3(item.pivot, `pivot de "${label}"`),
       axis: axisRaw,
@@ -220,6 +256,7 @@ export function parseAssemblyJson(text: string): AssemblySpec {
 export interface AssemblyApplyResult {
   project: Project;
   matchedParts: number;
+  generatedParts: number;
   totalParts: number;
   appliedJoints: number;
   missing: string[];
@@ -228,16 +265,20 @@ export interface AssemblyApplyResult {
 
 export function applyAssemblySpec(project: Project, spec: AssemblySpec): AssemblyApplyResult {
   const existingKeys = new Map<string, string>();
+  const usedIds = new Set<string>();
   for (const part of project.parts) {
     existingKeys.set(norm(part.id), part.id);
     existingKeys.set(norm(part.name), part.id);
+    usedIds.add(part.id);
   }
   const lookup = (ref: string): string | undefined =>
     existingKeys.get(norm(ref)) ?? existingKeys.get(norm(baseName(ref)));
 
   const specToPart = new Map<number, string>();
   const missing: string[] = [];
+  const generated: Part[] = [];
   let matchedParts = 0;
+  let generatedParts = 0;
 
   spec.parts.forEach((part, index) => {
     const refs = [part.id, part.file, part.name].filter(Boolean) as string[];
@@ -249,9 +290,47 @@ export function applyAssemblySpec(project: Project, spec: AssemblySpec): Assembl
     if (found) {
       specToPart.set(index, found);
       matchedParts++;
-    } else {
-      missing.push(part.file ?? part.name ?? part.id ?? `parte ${index + 1}`);
+      return;
     }
+    if (!part.geometry) {
+      missing.push(part.file ?? part.name ?? part.id ?? `parte ${index + 1}`);
+      return;
+    }
+    const mesh = generatePartMesh(part.geometry);
+    const material = materialById(part.material ?? 'pla');
+    const rawId = part.id ?? baseName(part.file ?? part.name ?? '') ?? '';
+    const baseId =
+      rawId.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '') || `part_${index + 1}`;
+    let id = baseId;
+    let suffix = 2;
+    while (usedIds.has(id)) id = `${baseId}_${suffix++}`;
+    usedIds.add(id);
+    const transform: PartTransform = {
+      position: part.transform?.position
+        ? ([...part.transform.position] as Vec3)
+        : [0, 0, 0],
+      rotation: part.transform?.rotation
+        ? ([...part.transform.rotation] as Vec3)
+        : [0, 0, 0],
+      scale: part.transform?.scale ? ([...part.transform.scale] as Vec3) : [1, 1, 1],
+    };
+    const newPart: Part = {
+      id,
+      name: part.name ?? baseName(part.file ?? '') ?? id,
+      stlBase64: mesh.stlBase64,
+      color: part.color ? ([...part.color] as Vec3) : ([...material.color] as Vec3),
+      material: material.id,
+      density: part.density ?? material.density,
+      transform,
+      metrics: mesh.metrics,
+      visible: true,
+    };
+    generated.push(newPart);
+    existingKeys.set(norm(id), id);
+    existingKeys.set(norm(newPart.name), id);
+    specToPart.set(index, id);
+    matchedParts++;
+    generatedParts++;
   });
 
   const refToPart = new Map(existingKeys);
@@ -269,7 +348,7 @@ export function applyAssemblySpec(project: Project, spec: AssemblySpec): Assembl
     return refToPart.get(norm(ref)) ?? refToPart.get(norm(baseName(ref))) ?? null;
   };
 
-  let nextParts = project.parts;
+  let nextParts = [...project.parts, ...generated];
   for (const [index, partId] of specToPart) {
     const specPart = spec.parts[index];
     nextParts = nextParts.map((part) => {
@@ -311,25 +390,35 @@ export function applyAssemblySpec(project: Project, spec: AssemblySpec): Assembl
   let nextJoints = project.joints;
   let appliedJoints = 0;
   for (const specJoint of spec.joints) {
-    const partId = resolveRef(specJoint.part);
-    if (!partId) continue;
+    const requested = specJoint.parts ?? (specJoint.part ? [specJoint.part] : []);
+    const resolved = requested.map((ref) => resolveRef(ref));
+    if (resolved.some((id) => !id)) continue;
+    const members = [...new Set(resolved as string[])];
+    const partId = members[0];
     const parentId = resolveRef(specJoint.parent ?? null);
     if (specJoint.parent && !parentId) continue;
 
-    const existing = nextJoints.find((joint) => joint.partId === partId);
+    const existing = nextJoints.find((joint) =>
+      jointPartIds(joint).some((id) => members.includes(id)),
+    );
     let id = existing?.id;
     if (!id) {
       const wanted = specJoint.id;
       id = wanted && !nextJoints.some((joint) => joint.id === wanted) ? wanted : `joint_${partId}`;
     }
     const others = nextJoints.filter((joint) => joint.id !== id);
-    if (parentId && wouldCycle(partId, parentId, others)) {
+    if (
+      parentId &&
+      (members.includes(parentId) ||
+        members.some((member) => wouldCycle(member, parentId, others)))
+    ) {
       throw new Error(`Joint "${specJoint.name ?? id}" crearía un ciclo de joints`);
     }
     const joint: Joint = {
       id,
       name: specJoint.name ?? existing?.name ?? `Joint ${appliedJoints + 1}`,
       partId,
+      ...(members.length > 1 ? { partIds: members } : {}),
       parentId: parentId ?? null,
       pivot: [...specJoint.pivot] as Vec3,
       axis: specJoint.axis,
@@ -354,6 +443,7 @@ export function applyAssemblySpec(project: Project, spec: AssemblySpec): Assembl
   return {
     project: nextProject,
     matchedParts,
+    generatedParts,
     totalParts: spec.parts.length,
     appliedJoints,
     missing,

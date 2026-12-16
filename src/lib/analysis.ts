@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { BufferGeometry } from 'three';
+import { jointForPart, jointPartIds } from './model';
 import type {
   Component,
   Joint,
@@ -121,8 +122,16 @@ export function bboxSize(part: Pick<Part, 'metrics'>): Vec3 {
   ];
 }
 
+function jointsByPartMap(joints: Joint[]): Map<string, Joint> {
+  const map = new Map<string, Joint>();
+  for (const joint of joints) {
+    for (const partId of jointPartIds(joint)) map.set(partId, joint);
+  }
+  return map;
+}
+
 export function jointOrder(joints: Joint[]): Joint[] {
-  const byPart = new Map(joints.map((j) => [j.partId, j]));
+  const byPart = jointsByPartMap(joints);
   const order: Joint[] = [];
   const visiting = new Set<string>();
   const done = new Set<string>();
@@ -150,14 +159,17 @@ export function wouldCycle(
   joints: Joint[],
 ): boolean {
   if (!parentId) return false;
-  const byPart = new Map(joints.map((j) => [j.partId, j]));
+  const byPart = jointsByPartMap(joints);
   let current: string | null = parentId;
   const seen = new Set<string>();
   while (current) {
     if (current === partId) return true;
     if (seen.has(current)) return true;
     seen.add(current);
-    current = byPart.get(current)?.parentId ?? null;
+    const joint = byPart.get(current);
+    if (!joint) return false;
+    if (jointPartIds(joint).includes(partId)) return true;
+    current = joint.parentId;
   }
   return false;
 }
@@ -282,7 +294,7 @@ function computePartObbs(
   joints: Joint[],
   pose: Record<string, number>,
 ): Array<{ part: Part; obb: Obb }> {
-  const jointsByPart = new Map(joints.map((j) => [j.partId, j]));
+  const jointsByPart = jointsByPartMap(joints);
   const jointWorld = new Map<string, THREE.Matrix4>();
   let ordered: Joint[] = [];
   try {
@@ -393,9 +405,16 @@ export function checkCollisions(
 ): CollisionPair[] {
   const margin = Math.max(0, options.marginMm ?? 0);
   const ignored = new Set<string>();
-  if (options.ignoreParentChild !== false) {
-    for (const joint of joints) {
-      if (joint.parentId) ignored.add(pairKey(joint.partId, joint.parentId));
+  for (const joint of joints) {
+    const members = jointPartIds(joint);
+    // Piezas del mismo grupo rígido no deben chocar entre sí.
+    for (let i = 0; i < members.length; i++) {
+      for (let j = i + 1; j < members.length; j++) {
+        ignored.add(pairKey(members[i], members[j]));
+      }
+    }
+    if (options.ignoreParentChild !== false && joint.parentId) {
+      for (const member of members) ignored.add(pairKey(member, joint.parentId));
     }
   }
   for (const [a, b] of options.ignorePairs ?? []) ignored.add(pairKey(a, b));

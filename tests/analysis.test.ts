@@ -158,6 +158,21 @@ describe('colisiones cinemáticas', () => {
     expect(checkCollisions([base, arm], joints, {}, { ignoreParentChild: false })).toHaveLength(1);
   });
 
+  it('ignora choques internos del grupo rígido y con el padre directo', () => {
+    const base = solidPart('base', [20, 20, 20], [0, 0, 0]);
+    const tube = solidPart('tube', [10, 10, 60], [0, 0, 20]);
+    const bracket = solidPart('bracket', [30, 30, 12], [0, 0, 20]);
+    const far = solidPart('far', [10, 10, 10], [60, 0, 0]);
+    const groupJoint: Joint = {
+      ...joint('j_group', 'tube', 'base'),
+      partIds: ['tube', 'bracket'],
+    };
+    expect(checkCollisions([base, tube, bracket, far], [groupJoint])).toHaveLength(0);
+    // El bracket es parte del mismo grupo rígido; no choca consigo mismo ni con el tubo.
+    const hits = checkCollisions([tube, bracket], [groupJoint], {}, { ignoreParentChild: false });
+    expect(hits).toHaveLength(0);
+  });
+
   it('barre la secuencia y reporta tiempo, ángulos y penetración máxima', () => {
     const arm = solidPart('arm', [4, 4, 4], [10, 0, 0]);
     const obstacle = solidPart('obstacle', [4, 4, 4], [0, 10, 0]);
