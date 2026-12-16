@@ -4,6 +4,10 @@
   "version": "1.2.0",
   "description": "Offline STL workbench for robotic assemblies, electronics, motion and 3D printing",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yordycg/robotbench.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -2,7 +2,7 @@
 
 **Mesa de trabajo offline para ensamblar, entender y fabricar mecanismos robóticos.** Importa piezas STL, asígnales articulaciones, conecta la electrónica, reproduce un movimiento y prepara la impresión 3D — todo en tu equipo, sin cuentas y sin subir archivos.
 
-[![Última versión](https://img.shields.io/github/v/release/yordycg/robobench?label=release)](https://github.com/yordycg/robobench/releases/latest)
+[![Última versión](https://img.shields.io/github/v/release/yordycg/robotbench?label=release)](https://github.com/yordycg/robotbench/releases/latest)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-informational.svg)](LICENSE)
 
 ![RoboBench mostrando el ejemplo guiado](docs/screenshots/robobench.png)
@@ -11,15 +11,15 @@
 
 ### Windows 10/11 (64 bits)
 
-Elige una opción en la [página de releases](https://github.com/yordycg/robobench/releases/latest):
+Elige una opción en la [página de releases](https://github.com/yordycg/robotbench/releases/latest):
 
 | Opción | Archivo | Ideal si… |
 |---|---|---|
-| **Instalador** | [RoboBench_setup_x64.exe](https://github.com/yordycg/robobench/releases/latest/download/RoboBench_setup_x64.exe) | Quieres RoboBench en el menú Inicio y en el escritorio. |
-| **Instalador MSI** | [RoboBench_x64.msi](https://github.com/yordycg/robobench/releases/latest/download/RoboBench_x64.msi) | Administras equipos con Windows Installer. |
-| **Portable** | [RoboBench.html](https://github.com/yordycg/robobench/releases/latest/download/RoboBench.html) | No quieres instalar nada: descarga y haz doble clic. |
+| **Instalador** | [RoboBench_setup_x64.exe](https://github.com/yordycg/robotbench/releases/latest/download/RoboBench_setup_x64.exe) | Quieres RoboBench en el menú Inicio y en el escritorio. |
+| **Instalador MSI** | [RoboBench_x64.msi](https://github.com/yordycg/robotbench/releases/latest/download/RoboBench_x64.msi) | Administras equipos con Windows Installer. |
+| **Portable** | [RoboBench.html](https://github.com/yordycg/robotbench/releases/latest/download/RoboBench.html) | No quieres instalar nada: descarga y haz doble clic. |
 
-> **Nota sobre Windows:** los instaladores de esta versión **no tienen firma de código comercial**, así que SmartScreen puede mostrar “Windows protegió tu PC”. Solo continúa si descargaste el archivo desde este repositorio oficial (`yordycg/robobench`). El HTML portable funciona igual en Chrome, Edge o Firefox, con o sin internet.
+> **Nota sobre Windows:** los instaladores de esta versión **no tienen firma de código comercial**, así que SmartScreen puede mostrar “Windows protegió tu PC”. Solo continúa si descargaste el archivo desde este repositorio oficial (`yordycg/robotbench`). El HTML portable funciona igual en Chrome, Edge o Firefox, con o sin internet.
 >
 > **Linux** todavía no tiene instalador nativo; está en el [roadmap](ROADMAP.md). Mientras tanto puedes usar `RoboBench.html` en cualquier navegador.
 
@@ -89,7 +89,7 @@ Detalles que conviene conocer:
 Requisitos: **Node.js 22 LTS** (o 20.19+) y npm. Para la app de escritorio, Rust y Tauri v2 (ver más abajo).
 
 ```bash
-git clone https://github.com/yordycg/robobench.git
+git clone https://github.com/yordycg/robotbench.git
 cd robobench
 npm ci
 npm run dev          # http://localhost:5173
