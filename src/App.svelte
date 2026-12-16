@@ -5,13 +5,26 @@
   import NumField from './lib/NumField.svelte';
   import TimelinePanel from './lib/TimelinePanel.svelte';
   import FabricationPanel from './lib/FabricationPanel.svelte';
+  import PromptKitModal from './lib/PromptKitModal.svelte';
   import Icon from './lib/Icon.svelte';
   import {
     BASE_PRINTERS,
     loadCustomPrinters,
+    parsePrinterJson,
     saveCustomPrinters,
     type PrinterProfile,
   } from './lib/printers';
+  import {
+    applyAssemblySpec,
+    applyElectronicsSpec,
+    applySystemSpec,
+    parseAssemblyJson,
+    parseElectronicsJson,
+    parseSystemJson,
+    type AssemblySpec,
+  } from './lib/contracts';
+  import { createStarterProject } from './lib/starter';
+  import type { ImportResult, PromptTab } from './lib/prompts';
   import { parseGcode, type ParsedGcode } from './lib/gcode';
   import {
     DEFAULT_PRINT_SETTINGS,
@@ -93,6 +106,10 @@
   let toastCanUndo = $state(false);
   let filter = $state('');
   let showHelp = $state(false);
+  let helpTab = $state<'steps' | 'concepts' | 'shortcuts'>('steps');
+  let showPromptKit = $state(false);
+  let promptKitTab = $state<PromptTab>('model');
+  let pendingAssembly = $state<AssemblySpec | null>(null);
   let showSaveModal = $state(false);
   let dirty = $state(false);
   let dragOver = $state(false);
@@ -286,6 +303,146 @@
     if (next === 'system' && timelineCollapsed) timelineCollapsed = false;
   }
 
+  function openPromptKit(tab: PromptTab = 'model') {
+    promptKitTab = tab;
+    showPromptKit = true;
+  }
+
+  function openHelp(tab: 'steps' | 'concepts' | 'shortcuts' = 'steps') {
+    helpTab = tab;
+    showHelp = true;
+  }
+
+  function loadStarter() {
+    history = createHistory(30);
+    project = createStarterProject();
+    pose = Object.fromEntries(project.joints.map((j) => [j.id, j.value]));
+    selected = { type: 'part', id: project.parts[0].id };
+    mode = 'model';
+    time = 0;
+    playing = false;
+    dirty = false;
+    pivotPick = null;
+    pendingAssembly = null;
+    showStatus('Ejemplo guiado cargado: 2 piezas, 1 joint, servo y 3 s de secuencia');
+    requestAnimationFrame(() => viewport?.fitView());
+  }
+
+  function applyPendingAssembly() {
+    if (!pendingAssembly) return null;
+    const result = applyAssemblySpec(project, pendingAssembly);
+    project = result.project;
+    pose = Object.fromEntries(project.joints.map((j) => [j.id, pose[j.id] ?? j.value]));
+    if (result.complete) pendingAssembly = null;
+    return result;
+  }
+
+  function importAssemblyJson(text: string): ImportResult {
+    try {
+      const spec = parseAssemblyJson(text);
+      const preview = applyAssemblySpec(project, spec);
+      if (preview.matchedParts === 0 && project.parts.length === 0) {
+        pendingAssembly = spec;
+        return {
+          ok: true,
+          message: `assembly.json válido (${spec.parts.length} piezas, ${spec.joints.length} joints). Importa ahora los STL listados; se aplicará automáticamente.`,
+        };
+      }
+      recordUndo('Importar assembly.json');
+      project = preview.project;
+      pose = Object.fromEntries(project.joints.map((j) => [j.id, pose[j.id] ?? j.value]));
+      if (preview.complete) {
+        pendingAssembly = null;
+        showStatus(
+          `assembly.json aplicado: ${preview.matchedParts} piezas, ${preview.appliedJoints} joints`,
+          true,
+        );
+        requestAnimationFrame(() => viewport?.fitView());
+        return {
+          ok: true,
+          message: `assembly.json aplicado a ${preview.matchedParts} piezas y ${preview.appliedJoints} joints.`,
+        };
+      }
+      pendingAssembly = spec;
+      showStatus(`assembly.json parcial: faltan STL (${preview.missing.join(', ')})`, true);
+      return {
+        ok: true,
+        message: `Aplicado a ${preview.matchedParts}/${preview.totalParts} piezas. Importa los STL que faltan (${preview.missing.join(', ')}) y se completará automáticamente.`,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'assembly.json inválido';
+      showStatus(message);
+      return { ok: false, message };
+    }
+  }
+
+  function importElectronicsJson(text: string): ImportResult {
+    try {
+      const spec = parseElectronicsJson(text);
+      recordUndo('Importar electronics.json');
+      const result = applyElectronicsSpec(project, spec);
+      project = result.project;
+      selected = result.components.length
+        ? { type: 'component', id: result.components[0].id }
+        : null;
+      mode = 'electronics';
+      if (rightCollapsed) rightCollapsed = false;
+      showStatus(
+        `Electrónica importada: ${result.components.length} componentes, ${result.wires.length} cables`,
+        true,
+      );
+      requestAnimationFrame(() => viewport?.fitView());
+      return {
+        ok: true,
+        message: `Electrónica importada: ${result.components.length} componentes y ${result.wires.length} cables.`,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'electronics.json inválido';
+      showStatus(message);
+      return { ok: false, message };
+    }
+  }
+
+  function importSystemJson(text: string): ImportResult {
+    try {
+      const spec = parseSystemJson(text);
+      const result = applySystemSpec(project, spec);
+      recordUndo('Importar system.json');
+      project = result.project;
+      stop();
+      time = 0;
+      pose = Object.fromEntries(project.joints.map((j) => [j.id, j.value]));
+      mode = 'system';
+      if (timelineCollapsed) timelineCollapsed = false;
+      if (rightCollapsed) rightCollapsed = false;
+      const jointCount = new Set(result.keyframes.map((k) => k.jointId)).size;
+      showStatus(`Programa importado: ${result.keyframes.length} keyframes`, true);
+      return {
+        ok: true,
+        message: `Programa importado: ${result.keyframes.length} keyframes sobre ${jointCount} joints.`,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'system.json inválido';
+      showStatus(message);
+      return { ok: false, message };
+    }
+  }
+
+  function importPrinterJson(text: string): ImportResult {
+    try {
+      const profile = parsePrinterJson(text);
+      addCustomPrinter(profile);
+      return {
+        ok: true,
+        message: `Impresora importada: ${profile.name} (${profile.buildVolume.join(' × ')} mm).`,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'printer.json inválido';
+      showStatus(message);
+      return { ok: false, message };
+    }
+  }
+
   async function importFiles(files: FileList | File[]) {
     const list = Array.from(files).filter((f) => /\.stl$/i.test(f.name));
     if (!list.length) {
@@ -321,7 +478,17 @@
     }
     if (imported) {
       mode = 'model';
-      showStatus(`${imported} STL importado${imported === 1 ? '' : 's'}`, true);
+      let assemblyNote = '';
+      const pendingResult = applyPendingAssembly();
+      if (pendingResult) {
+        assemblyNote = pendingResult.complete
+          ? ` · assembly.json aplicado (${pendingResult.appliedJoints} joints)`
+          : ` · faltan STL: ${pendingResult.missing.join(', ')}`;
+      }
+      showStatus(
+        `${imported} STL importado${imported === 1 ? '' : 's'}${assemblyNote}`,
+        true,
+      );
       requestAnimationFrame(() => viewport?.fitView());
     }
   }
@@ -773,10 +940,18 @@
   }
 
   function addCustomPrinter(profile: PrinterProfile) {
-    printers = [...printers, profile];
+    const existingCustom = printers.find((p) => p.custom && p.id === profile.id);
+    const baseConflict =
+      !existingCustom && printers.some((p) => !p.custom && p.id === profile.id);
+    const nextProfile = baseConflict
+      ? { ...profile, id: `${profile.id}-custom` }
+      : profile;
+    printers = existingCustom
+      ? printers.map((p) => (p.id === nextProfile.id ? nextProfile : p))
+      : [...printers, nextProfile];
     saveCustomPrinters(printers);
-    selectedPrinterId = profile.id;
-    showStatus(`Impresora agregada: ${profile.name}`);
+    selectedPrinterId = nextProfile.id;
+    showStatus(`Impresora agregada: ${nextProfile.name}`);
   }
 
   function updatePrinterProfile(patch: Partial<PrinterProfile>) {
@@ -910,13 +1085,16 @@
       return;
     }
     if (event.key === 'Escape') {
-      if (showHelp) showHelp = false;
+      if (showPromptKit) showPromptKit = false;
+      else if (showHelp) showHelp = false;
       else if (pivotPick) pivotPick = null;
       else selected = null;
       return;
     }
+    if (showPromptKit) return;
     if (event.key === '?') {
       showHelp = !showHelp;
+      if (showHelp) helpTab = 'shortcuts';
       return;
     }
     if (showHelp) return;
@@ -979,9 +1157,19 @@
     {#if isEmpty && mode !== 'fabrication'}
       <div class="drop">
         <Icon name="cube" size={30} />
-        <strong>Arrastra tus STL aquí</strong>
-        <p>o importa un archivo para empezar. Se asume milímetros; puedes escalar cada pieza en el inspector.</p>
-        <button class="primary" onclick={() => stlInput.click()}><Icon name="upload" size={14} /> Importar STL</button>
+        <strong>Tu ensamble empieza aquí</strong>
+        <p>Prueba el ejemplo guiado, importa tus STL (mm, Z arriba) o pide piezas y JSON a una IA con el Prompt Kit.</p>
+        <div class="drop-actions">
+          <button class="primary" onclick={loadStarter}>
+            <Icon name="cube" size={14} /> Cargar ejemplo guiado
+          </button>
+          <button onclick={() => stlInput.click()}>
+            <Icon name="upload" size={14} /> Importar STL
+          </button>
+          <button class="ghost" onclick={() => openPromptKit('model')}>
+            Abrir Prompt Kit (crear con IA)
+          </button>
+        </div>
       </div>
     {/if}
   </main>
@@ -1023,13 +1211,16 @@
       <button class={dirty ? 'primary small' : 'ghost small'} onclick={openSaveModal} title="Guardar proyecto (Ctrl/Cmd+S)">
         <Icon name="save" size={13} /> <span class="lbl">Guardar{dirty ? ' •' : ''}</span>
       </button>
+      <button class="ghost small" onclick={() => openPromptKit('model')} title="Prompt Kit: generar piezas, electrónica, programa o impresoras con IA">
+        <Icon name="grid" size={13} /> <span class="lbl">Prompt Kit</span>
+      </button>
       <button class="ghost small" onclick={newProject} title="Nuevo proyecto">
         <Icon name="plus" size={13} />
       </button>
       <button class="ghost small" onclick={toggleTheme} title="Cambiar tema claro/oscuro" aria-label="Cambiar tema">
         <Icon name={theme === 'light' ? 'moon' : 'sun'} size={13} />
       </button>
-      <button class="ghost small" onclick={() => (showHelp = true)} title="Atajos (?)" aria-label="Atajos">
+      <button class="ghost small" onclick={() => openHelp('steps')} title="Ayuda y primeros pasos (?)" aria-label="Ayuda">
         <Icon name="help" size={13} />
       </button>
       <input bind:this={projectInput} type="file" accept=".hl1proj,.json,application/json" hidden onchange={loadProject} />
@@ -1550,27 +1741,71 @@
 {#if showHelp}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
   <div class="modal-backdrop" role="presentation" onclick={() => (showHelp = false)}>
-    <div class="modal" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="help-title" onclick={(e) => e.stopPropagation()}>
+    <div class="modal help-modal" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="help-title" onclick={(e) => e.stopPropagation()}>
       <div class="modal-head">
-        <h2 id="help-title">Atajos y flujo</h2>
+        <h2 id="help-title">Ayuda y flujo</h2>
         <button class="icon-btn" onclick={() => (showHelp = false)} aria-label="Cerrar ayuda"><Icon name="close" size={14} /></button>
       </div>
-      <table class="shortcuts">
-        <tbody>
-          <tr><td><kbd>Ctrl</kbd> <kbd>Z</kbd></td><td>Deshacer último cambio</td></tr>
-          <tr><td><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Z</kbd></td><td>Rehacer cambio</td></tr>
-          <tr><td><kbd>Ctrl</kbd> <kbd>I</kbd></td><td>Importar STL</td></tr>
-          <tr><td><kbd>Ctrl</kbd> <kbd>S</kbd></td><td>Guardar proyecto</td></tr>
-          <tr><td><kbd>Ctrl</kbd> <kbd>O</kbd></td><td>Abrir proyecto</td></tr>
-          <tr><td><kbd>Espacio</kbd></td><td>Reproducir o pausar timeline</td></tr>
-          <tr><td><kbd>F</kbd></td><td>Encuadrar cámara</td></tr>
-          <tr><td><kbd>Esc</kbd></td><td>Deseleccionar / cancelar pivote</td></tr>
-          <tr><td><kbd>Supr</kbd></td><td>Eliminar selección</td></tr>
-          <tr><td><kbd>?</kbd></td><td>Esta ayuda</td></tr>
-        </tbody>
-      </table>
+      <div class="modal-tabs" role="tablist" aria-label="Secciones de ayuda">
+        <button class="modal-tab" class:active={helpTab === 'steps'} role="tab" aria-selected={helpTab === 'steps'} onclick={() => (helpTab = 'steps')}>Primeros pasos</button>
+        <button class="modal-tab" class:active={helpTab === 'concepts'} role="tab" aria-selected={helpTab === 'concepts'} onclick={() => (helpTab = 'concepts')}>Conceptos básicos</button>
+        <button class="modal-tab" class:active={helpTab === 'shortcuts'} role="tab" aria-selected={helpTab === 'shortcuts'} onclick={() => (helpTab = 'shortcuts')}>Atajos</button>
+      </div>
+      <div class="help-body">
+        {#if helpTab === 'steps'}
+          <ol class="steps-list">
+            <li><b>Elige punto de partida:</b> pulsa <em>Cargar ejemplo guiado</em>, importa tus STL o abre el <em>Prompt Kit</em> para pedir piezas y <code>assembly.json</code> a una IA.</li>
+            <li><b>Revisa el modelo:</b> cada pieza se importa en mm; ajusta material, color, escala y posición en el inspector.</li>
+            <li><b>Crea joints:</b> selecciona una pieza, pulsa + en Escena o Crear joint; define padre, eje X/Y/Z, rango mín/máx y pivote (o elige el pivote en 3D).</li>
+            <li><b>Agrega electrónica:</b> en modo Electrónica añade Arduino, servos, fuente, fusible, interruptor y potenciómetro; conecta cables por pin y revisa los chequeos de potencia.</li>
+            <li><b>Programa y fabrica:</b> en Sistema agrega keyframes y reproduce; en Fabricación valida que las piezas caben en la impresora, lamina a G-code o exporta BOM/STL/PNG.</li>
+          </ol>
+        {:else if helpTab === 'concepts'}
+          <dl class="concepts">
+            <dt>STL y malla</dt>
+            <dd>Una malla triangular en milímetros. RoboBench calcula volumen, área, caja, centro de masa y si es cerrada; no edita geometría paramétrica.</dd>
+            <dt>Joint</dt>
+            <dd>Articulación de revolución: vincula una pieza con un padre, un pivote en coordenadas del mundo en reposo, un eje X/Y/Z y un rango en grados.</dd>
+            <dt>Keyframe / secuencia</dt>
+            <dd>Fila de tiempo (s), joint y ángulo (°). El timeline interpola los ángulos entre keyframes para simular el movimiento.</dd>
+            <dt>Componente, pin y red</dt>
+            <dd>La electrónica se modela como piezas con pines (potencia, GND, señal, PWM) unidos por cables con nombre de red; no es un PCB.</dd>
+            <dt>Perfil de impresora y G-code</dt>
+            <dd>Volumen de impresión, cinemática y temperaturas máximas. El G-code describe el recorrido de la boquilla; RoboBench lo lamina de forma aproximada y lo reproduce capa por capa.</dd>
+            <dt>Unidades y ejes</dt>
+            <dd>Todo en milímetros con Z arriba; ángulos en grados; tiempos en segundos.</dd>
+          </dl>
+        {:else}
+          <table class="shortcuts">
+            <tbody>
+              <tr><td><kbd>Ctrl</kbd> <kbd>Z</kbd></td><td>Deshacer último cambio</td></tr>
+              <tr><td><kbd>Ctrl</kbd> <kbd>⇧</kbd> <kbd>Z</kbd></td><td>Rehacer cambio</td></tr>
+              <tr><td><kbd>Ctrl</kbd> <kbd>I</kbd></td><td>Importar STL</td></tr>
+              <tr><td><kbd>Ctrl</kbd> <kbd>S</kbd></td><td>Guardar proyecto</td></tr>
+              <tr><td><kbd>Ctrl</kbd> <kbd>O</kbd></td><td>Abrir proyecto</td></tr>
+              <tr><td><kbd>Espacio</kbd></td><td>Reproducir o pausar timeline</td></tr>
+              <tr><td><kbd>F</kbd></td><td>Encuadrar cámara</td></tr>
+              <tr><td><kbd>Esc</kbd></td><td>Deseleccionar / cancelar pivote / cerrar modal</td></tr>
+              <tr><td><kbd>Supr</kbd></td><td>Eliminar selección</td></tr>
+              <tr><td><kbd>?</kbd></td><td>Esta ayuda</td></tr>
+            </tbody>
+          </table>
+        {/if}
+      </div>
     </div>
   </div>
+{/if}
+
+{#if showPromptKit}
+  <PromptKitModal
+    bind:tab={promptKitTab}
+    {project}
+    onClose={() => (showPromptKit = false)}
+    onImportAssembly={importAssemblyJson}
+    onImportElectronics={importElectronicsJson}
+    onImportSystem={importSystemJson}
+    onImportPrinter={importPrinterJson}
+  />
 {/if}
 
 <style>
@@ -1768,8 +2003,9 @@
     z-index: 4;
   }
   .drop strong { font-size: 16px; font-weight: 600; }
-  .drop p { max-width: 340px; margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
-  .drop button { pointer-events: auto; margin-top: 4px; }
+  .drop p { max-width: 360px; margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+  .drop button { pointer-events: auto; margin-top: 0; }
+  .drop-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 4px; }
 
   /* Floating Capsules */
   .capsule {
@@ -1863,10 +2099,11 @@
 
   .cap-actions {
     justify-self: end;
-    width: var(--right-w);
+    width: auto;
+    max-width: 100%;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: 4px;
     padding: 4px 6px;
   }
@@ -2269,11 +2506,61 @@
   .modal {
     width: 380px;
     max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 40px);
+    display: flex;
+    flex-direction: column;
     background: var(--panel);
     border: 1px solid var(--rule-strong);
     border-radius: 7px;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
   }
+  .help-modal { width: min(500px, calc(100vw - 32px)); }
+  .modal-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 7px 10px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .modal-tab {
+    height: 27px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 4px 4px 0 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .modal-tab.active {
+    background: var(--surface);
+    border-color: var(--rule-strong);
+    color: var(--ink);
+    box-shadow: inset 0 2px 0 var(--accent);
+  }
+  .help-body {
+    padding: 10px 14px 12px;
+    overflow-y: auto;
+    min-height: 0;
+  }
+  .steps-list {
+    margin: 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 7px;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--ink-2);
+  }
+  .steps-list b { color: var(--ink); }
+  .steps-list code {
+    font: 10px var(--mono);
+    color: var(--teal);
+  }
+  .concepts { margin: 0; font-size: 11.5px; line-height: 1.5; }
+  .concepts dt { font-weight: 600; color: var(--ink); margin-top: 8px; }
+  .concepts dt:first-child { margin-top: 0; }
+  .concepts dd { margin: 2px 0 0; color: var(--muted); }
   .modal-head {
     display: flex;
     align-items: center;

@@ -229,6 +229,12 @@ export function checkPower(components: Component[], wires: Wire[]): PowerCheck[]
     if (ra !== rb) parent.set(ra, rb);
   };
   for (const wire of wires) union(wire.a, wire.b);
+  // Fusible e interruptor son conductores en serie cuando están en el circuito.
+  for (const component of components) {
+    if (component.kind === 'fuse' || component.kind === 'switch') {
+      union(pinRef(component.id, 'a'), pinRef(component.id, 'b'));
+    }
+  }
 
   const sameNet = (a: string, b: string) => find(a) === find(b);
   const arduino = components.find((c) => c.kind === 'arduino_uno');

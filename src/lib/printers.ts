@@ -128,6 +128,106 @@ export function isValidPrinterProfile(value: unknown): value is PrinterProfile {
   );
 }
 
+export function parsePrinterJson(text: string): PrinterProfile {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error('printer.json no es JSON válido');
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('printer.json debe ser un objeto JSON');
+  }
+  const p = raw as Record<string, unknown>;
+  if (typeof p.name !== 'string' || !p.name.trim()) {
+    throw new Error('printer.json requiere "name"');
+  }
+  const name = p.name.trim();
+
+  const kinRaw = typeof p.kinematics === 'string' ? p.kinematics.trim().toLowerCase() : '';
+  let kinematics: PrinterKinematics;
+  if (
+    kinRaw === 'cartesiana-bed-slinger' ||
+    kinRaw === 'cartesian-bed-slinger' ||
+    kinRaw === 'cartesiana'
+  ) {
+    kinematics = 'cartesiana-bed-slinger';
+  } else if (kinRaw === 'corexy') {
+    kinematics = 'corexy';
+  } else if (kinRaw === 'cantilever') {
+    kinematics = 'cantilever';
+  } else {
+    throw new Error(
+      `printer.json: kinematics inválida "${String(p.kinematics)}". Usa cartesiana-bed-slinger, corexy o cantilever`,
+    );
+  }
+
+  const vec3 = (value: unknown, label: string): [number, number, number] => {
+    if (
+      !Array.isArray(value) ||
+      value.length !== 3 ||
+      !value.every((n) => typeof n === 'number' && Number.isFinite(n) && n > 0)
+    ) {
+      throw new Error(`printer.json: ${label} debe ser [X, Y, Z] con números positivos (mm)`);
+    }
+    return [value[0], value[1], value[2]];
+  };
+
+  const volumeRaw = p.buildVolumeMm ?? p.buildVolume;
+  if (volumeRaw === undefined) {
+    throw new Error('printer.json requiere "buildVolumeMm": [X, Y, Z]');
+  }
+  const buildVolume = vec3(volumeRaw, 'buildVolumeMm');
+  const frameRaw =
+    p.frameMm ?? [buildVolume[0] + 180, buildVolume[1] + 120, buildVolume[2] + 200];
+  const frameMm = vec3(frameRaw, 'frameMm');
+  for (let i = 0; i < 3; i++) {
+    if (frameMm[i] < buildVolume[i]) {
+      throw new Error(
+        `printer.json: frameMm[${i}] (${frameMm[i]}) no puede ser menor que buildVolumeMm[${i}] (${buildVolume[i]})`,
+      );
+    }
+  }
+
+  const numberOr = (key: string, fallback: number, min: number, max: number): number => {
+    const value = p[key] === undefined ? fallback : p[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+      throw new Error(
+        `printer.json: ${key} inválido ("${String(p[key])}"); debe estar entre ${min} y ${max}`,
+      );
+    }
+    return value;
+  };
+
+  const nozzleMm = numberOr('nozzleMm', 0.4, 0.1, 2);
+  const maxNozzleC = numberOr('maxNozzleC', 250, 100, 500);
+  const maxBedC = numberOr('maxBedC', 100, 0, 200);
+  const maxSpeedMmS = numberOr('maxSpeedMmS', 150, 1, 1000);
+
+  const slug = name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  const rawId = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : '';
+  const id = /^[A-Za-z0-9_-]+$/.test(rawId) ? rawId : slug || 'impresora';
+
+  return {
+    id,
+    name,
+    kinematics,
+    buildVolume,
+    frameMm,
+    nozzleMm,
+    maxNozzleC,
+    maxBedC,
+    maxSpeedMmS,
+    notes: typeof p.notes === 'string' && p.notes.trim() ? p.notes.trim() : undefined,
+    custom: true,
+  };
+}
+
 export function checkBedFit(sizeMm: Vec3, profile: PrinterProfile): BedFitResult {
   const [sx, sy, sz] = sizeMm;
   const [bx, by, bz] = profile.buildVolume;
