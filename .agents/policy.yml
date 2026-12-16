@@ -1,0 +1,23 @@
+version: 1
+base: main
+remote: origin
+integrate: pr
+merge: auto
+merge_auto_classes: [T1, T2]
+t1:
+  - docs/**
+  - README.md
+limits: { lines: 60, files: 3 }
+checks:
+  - npm run check
+  - npm run test
+merge_checks:
+  - git diff --check HEAD
+  - npm run check
+  - npm run test
+merge_protected:
+  - .agents/**
+  - .github/**
+  - AGENTS.md
+  - package-lock.json
+  - src-tauri/Cargo.lock
