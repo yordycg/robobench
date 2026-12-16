@@ -23,7 +23,8 @@ No necesitas saber Git ni programar: solo copiar, pegar y revisar.
 1ª Iteración (STL + bundle.json)  o  Modelo (STL + assembly.json) → Electricidad (electronics.json) → Sistema (system.json) → Impresoras (printer.json, opcional)
 ```
 
-- Si partes de un mecanismo nuevo, la vía más corta es **1ª Iteración**: genera los STL y un único `bundle.json`, importa primero los `.stl` y luego pega el bundle. La plataforma muestra un checklist (piezas, joints, componentes, keyframes) y aplica `assembly → electronics → system`.
+- Si partes de un mecanismo nuevo, la vía más corta es **1ª Iteración**: pide un único `bundle.json` con la geometría como receta paramétrica (`geometry.shapes` en mm, Z arriba: `box`, `cylinder`, `tube`, `sphere`, `torus`) y la plataforma genera los STL localmente; también puedes pedir `.stl` separados. Pega el bundle (o importa los STL primero) y revisa el checklist (piezas, joints, componentes, keyframes): se aplica `assembly → electronics → system`.
+- Si no quieres escribir la receta desde cero, usa una **plantilla paramétrica base** en Prompt Kit → 1ª Iteración: extremidad inferior 42 cm, pinza de 2 dedos o brazo de 2 eslabones. Se cargan sin archivos STL.
 - Si prefieres separar áreas, genera primero los STL y `assembly.json`, luego la electrónica y el programa.
 - El perfil de impresora es independiente; puedes importarlo cuando quieras.
 - Para corregir algo de una iteración ya cargada, usa **Iterar con la IA (contexto + errores)**: incluye el estado actual, los chequeos de alimentación, las colisiones del barrido y los problemas de cama. La IA debe devolver solo el parche JSON (claves de `bundle.json`) o el STL corregido; en **Modelo** puedes reemplazar el STL con **Reemplazar STL** conservando id, material, joints y keyframes.
@@ -43,8 +44,10 @@ El prompt maestro pide a la IA todos los `.stl` en **mm** y **Z arriba**, más u
 ```
 
 - `assembly` es obligatoria y usa el mismo esquema que `assembly.json` (ver abajo).
+- Cada pieza puede llevar `file` (STL) o `geometry: { shapes: [...] }` (receta paramétrica en mm, Z arriba). Si trae `geometry`, RoboBench genera el STL localmente; si ya importaste un STL con ese nombre, se conserva el STL importado.
+- Un joint puede mover varias piezas rígidas: `"part": "tubo"` es la primaria y `"parts": ["tubo", "carcasa", "clips", "pin"]` el grupo completo. Las piezas del mismo grupo no chocan entre sí en el análisis.
 - `electronics` y `system` son opcionales y usan los mismos esquemas que `electronics.json` y `system.json`.
-- Si faltan STL, el `assembly` queda pendiente y se completa al importarlos; vuelve a importar el bundle para aplicar `system` cuando los joints ya existan.
+- Si faltan STL sin `geometry`, el `assembly` queda pendiente y se completa al importarlos; vuelve a importar el bundle para aplicar `system` cuando los joints ya existan.
 
 ---
 

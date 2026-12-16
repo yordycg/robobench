@@ -5,8 +5,8 @@
   import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
   import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
   import { base64ToArrayBuffer } from './project2';
-  import { componentPreset, type Component, type Joint, type Part, type Selection, type Vec3, type Wire } from './model';
-  import { jointOrder } from './analysis';
+  import { componentPreset, jointPartIds, type Component, type Joint, type Part, type Selection, type Vec3, type Wire } from './model';
+  import { bboxSize, jointOrder } from './analysis';
   import { buildPrinterRig, type PrinterProfile, type PrinterRig } from './printers';
   import { buildComponentMesh } from './electronics3d';
   import type { ParsedGcode } from './gcode';
@@ -147,7 +147,7 @@
   function signature(): string {
     return JSON.stringify({
       p: parts.map((p) => [p.id, meshKey(p), p.transform, p.color, p.visible]),
-      j: joints.map((j) => [j.id, j.partId, j.parentId, j.pivot, j.axis, j.min, j.max]),
+      j: joints.map((j) => [j.id, j.partId, j.partIds ?? [], j.parentId, j.pivot, j.axis, j.min, j.max]),
       c: components.map((c) => [c.id, c.kind, c.transform, c.color, c.visible]),
       w: wires.map((w) => [w.id, w.a, w.b, w.net]),
     });
@@ -171,7 +171,57 @@
 
     const nextRoot = new THREE.Group();
     nextRoot.name = 'workbench';
-    const jointsByPart = new Map(joints.map((j) => [j.partId, j]));
+    const jointsByPart = new Map<string, Joint>();
+    for (const joint of joints) {
+      for (const partId of jointPartIds(joint)) jointsByPart.set(partId, joint);
+    }
+
+    const makeJointMarker = (joint: Joint): THREE.Group => {
+      const marker = new THREE.Group();
+      marker.name = `joint-marker-${joint.id}`;
+      const members = new Set(jointPartIds(joint));
+      let maxDim = 0;
+      for (const part of parts) {
+        if (!members.has(part.id)) continue;
+        const size = bboxSize(part);
+        const scaled = [
+          size[0] * Math.abs(part.transform.scale[0]),
+          size[1] * Math.abs(part.transform.scale[1]),
+          size[2] * Math.abs(part.transform.scale[2]),
+        ];
+        maxDim = Math.max(maxDim, ...scaled);
+      }
+      const radius = Math.max(6, Math.min(16, maxDim * 0.12 || 8));
+      const tube = Math.max(0.7, radius * 0.09);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(radius, tube, 8, 30),
+        new THREE.MeshBasicMaterial({
+          color: 0xff7a1a,
+          transparent: true,
+          opacity: 0.9,
+          depthTest: false,
+        }),
+      );
+      if (joint.axis === 'x') ring.rotation.y = Math.PI / 2;
+      else if (joint.axis === 'y') ring.rotation.x = Math.PI / 2;
+      ring.renderOrder = 999;
+      marker.add(ring);
+      const axisMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(tube * 0.7, tube * 0.7, radius * 2.2, 8),
+        new THREE.MeshBasicMaterial({
+          color: 0xffc078,
+          transparent: true,
+          opacity: 0.9,
+          depthTest: false,
+        }),
+      );
+      if (joint.axis === 'x') axisMesh.rotation.z = Math.PI / 2;
+      else if (joint.axis === 'z') axisMesh.rotation.x = Math.PI / 2;
+      axisMesh.renderOrder = 999;
+      marker.add(axisMesh);
+      marker.userData.jointId = joint.id;
+      return marker;
+    };
 
     try {
       const ordered = jointOrder(joints);
@@ -185,6 +235,7 @@
           joint.pivot[1] - parentPivot[1],
           joint.pivot[2] - parentPivot[2],
         );
+        group.add(makeJointMarker(joint));
         (parentGroup ?? nextRoot).add(group);
         jointGroups.set(joint.id, group);
       }

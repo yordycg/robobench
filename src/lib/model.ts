@@ -33,13 +33,25 @@ export type JointAxis = 'x' | 'y' | 'z';
 export interface Joint {
   id: string;
   name: string;
+  /** Pieza primaria movida por el joint (compatibilidad). */
   partId: string;
+  /** Piezas rígidas adicionales que se mueven con el mismo joint. */
+  partIds?: string[];
   parentId: string | null;
   pivot: Vec3;
   axis: JointAxis;
   min: number;
   max: number;
   value: number;
+}
+
+/** Todos los ids de pieza movidos por un joint (primaria primero, sin duplicados). */
+export function jointPartIds(joint: Pick<Joint, 'partId' | 'partIds'>): string[] {
+  return [joint.partId, ...(joint.partIds ?? []).filter((id) => id && id !== joint.partId)];
+}
+
+export function jointForPart(joints: Joint[], partId: string): Joint | null {
+  return joints.find((joint) => jointPartIds(joint).includes(partId)) ?? null;
 }
 
 export type PinRole = 'power' | 'gnd' | 'signal' | 'pwm';

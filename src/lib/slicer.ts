@@ -104,13 +104,44 @@ export function sliceGeometriesToGcode(
   settings: PrintSettings,
   fileName = 'RoboBench_auto.gcode',
 ): { parsed: ParsedGcode; gcodeText: string } {
+  const [bedX, bedY] = printer.buildVolume;
+  // Cada geometría se apoya en Z=0 y se acomoda en filas sobre la cama.
+  const margin = 5;
+  let cursorX = margin;
+  let cursorY = margin;
+  let rowHeight = 0;
+  const placements: Array<{ dx: number; dy: number; dz: number }> = [];
+  for (const geo of geometries) {
+    geo.computeBoundingBox();
+    const box = geo.boundingBox;
+    if (!box || box.isEmpty()) {
+      placements.push({ dx: 0, dy: 0, dz: 0 });
+      continue;
+    }
+    const width = box.max.x - box.min.x;
+    const depth = box.max.y - box.min.y;
+    if (cursorX > margin && cursorX + width > bedX - margin) {
+      cursorX = margin;
+      cursorY += rowHeight + margin;
+      rowHeight = 0;
+    }
+    placements.push({
+      dx: cursorX - box.min.x,
+      dy: cursorY - box.min.y,
+      dz: -box.min.z,
+    });
+    cursorX += width + margin;
+    rowHeight = Math.max(rowHeight, depth);
+  }
+
   const tris: Tri[] = [];
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
-  for (const geo of geometries) {
+  geometries.forEach((geo, geoIndex) => {
     const pos = geo.getAttribute('position');
-    if (!pos) continue;
+    if (!pos) return;
+    const place = placements[geoIndex];
     const index = geo.index;
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
     const getIdx = (i: number) => (index ? index.getX(i) : i);
@@ -119,9 +150,9 @@ export function sliceGeometriesToGcode(
       const ia = getIdx(t * 3);
       const ib = getIdx(t * 3 + 1);
       const ic = getIdx(t * 3 + 2);
-      const ax = pos.getX(ia), ay = pos.getY(ia), az = pos.getZ(ia);
-      const bx = pos.getX(ib), by = pos.getY(ib), bz = pos.getZ(ib);
-      const cx = pos.getX(ic), cy = pos.getY(ic), cz = pos.getZ(ic);
+      const ax = pos.getX(ia) + place.dx, ay = pos.getY(ia) + place.dy, az = pos.getZ(ia) + place.dz;
+      const bx = pos.getX(ib) + place.dx, by = pos.getY(ib) + place.dy, bz = pos.getZ(ib) + place.dz;
+      const cx = pos.getX(ic) + place.dx, cy = pos.getY(ic) + place.dy, cz = pos.getZ(ic) + place.dz;
 
       const tMinZ = Math.min(az, bz, cz);
       const tMaxZ = Math.max(az, bz, cz);
@@ -134,14 +165,13 @@ export function sliceGeometriesToGcode(
 
       tris.push({ ax, ay, az, bx, by, bz, cx, cy, cz, minZ: tMinZ, maxZ: tMaxZ });
     }
-  }
+  });
 
   if (tris.length === 0) {
     const empty = `;Generated with RoboBench Slicer\nG28\n`;
     return { parsed: parseGcode(empty, fileName), gcodeText: empty };
   }
 
-  const [bedX, bedY] = printer.buildVolume;
   const offsetX = bedX / 2 - (minX + maxX) / 2;
   const offsetY = bedY / 2 - (minY + maxY) / 2;
   const offsetZ = -minZ;

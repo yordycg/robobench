@@ -34,7 +34,7 @@ Elige una opción en la [página de releases](https://github.com/yordycg/roboben
 ### ¿Quieres crear las piezas con IA?
 
 1. Pulsa **Prompt Kit** en la cabecera. Con el proyecto vacío abre en **1ª Iteración (Todo en 1)**.
-2. Para empezar de cero, usa **1ª Iteración**: pide a la IA los `.stl` separados en mm (Z arriba) y un único `bundle.json` con `assembly`, `electronics` y `system`; importa los STL y el bundle, y la app los aplica en orden mostrando el progreso (piezas, joints, componentes, keyframes).
+2. Para empezar de cero, usa **1ª Iteración**: pide a la IA un único `bundle.json` con `assembly`, `electronics` y `system`. Cada pieza puede traer una **receta geométrica** (`geometry.shapes`: box, cylinder, tube, sphere, torus en mm, Z arriba) y RoboBench genera los STL localmente, sin transferir archivos; también puedes pedir `.stl` separados. La app muestra un checklist (piezas, joints, componentes, keyframes) y aplica el bundle en orden. Si no quieres partir de cero, carga una **plantilla paramétrica base** (extremidad inferior 42 cm, pinza de 2 dedos o brazo de 2 eslabones) desde la misma pestaña.
 3. Si prefieres ir por áreas, elige **Modelo**, **Electricidad**, **Sistema** o **Impresoras**, completa el campo opcional y pulsa **Copiar prompt**.
 4. Pega el prompt en ChatGPT, Claude, Gemini o tu IA preferida.
 5. Copia el bloque JSON de la respuesta y pégalo en **Pegar / Importar JSON** dentro de la misma pestaña.
@@ -49,7 +49,7 @@ Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-
 - Un **editor de articulaciones**: joints de revolución con pieza padre, pivote en coordenadas del mundo, eje X/Y/Z, rango mín/máx y clave de ángulo.
 - Una **maqueta electrónica 3D**: componentes con pines (potencia, GND, señal, PWM), cables por red y chequeo de alimentación.
 - Un **simulador de comportamiento**: timeline con keyframes, reproducción, loop y auto-key.
-- Un **analizador de colisiones cinemáticas**: cajas orientadas en movimiento, barrido de la secuencia con tiempo y ángulos, y resaltado de piezas en conflicto.
+- Un **analizador de colisiones cinemáticas**: cajas orientadas en movimiento, barrido de la secuencia con tiempo y ángulos, y resaltado de piezas en conflicto. Un joint puede mover un **grupo rígido de varias piezas** (`parts`), que no chocan entre sí; las articulaciones se marcan con un aro/eje naranja en el visor.
 - Un **generador de sketch Arduino `.ino`**: servos, pines PWM, límites del joint y keyframes interpolados, listo para copiar o descargar.
 - Un **taller de fabricación**: perfiles de impresora 3D, validación de volumen de cama, laminado aproximado STL → G-code, visor de G-code por capas, BOM CSV, exportación STL y captura PNG.
 
@@ -74,8 +74,8 @@ Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-
 Detalles que conviene conocer:
 
 - **Ejemplo guiado embebido** para probar sin tener archivos propios.
-- **Paquete real Módulo E + F** en `examples/modulo-e-f/` (5 STL + `bundle.json` con 4 joints, PVC, Arduino Pin ~11 y bus 6V) para probar el flujo completo.
-- **Prompt Kit 1ª Iteración (Todo en 1)** con `bundle.json`, checklist de progreso y prompt de iteración con contexto + errores.
+- **Paquete real y fiel Módulo E + F** en `examples/modulo-e-f/` (20 STL: pelvis, carcasas de bisagra, unión en U, pines, clips, codo y unión en T, talón, puntera, varilla y tubos; `bundle.json` con receta `geometry.shapes`, 4 joints con grupos rígidos, Arduino Pin ~11 y bus 6V) para probar el flujo completo o generar la geometría solo con el JSON.
+- **Prompt Kit 1ª Iteración (Todo en 1)** con `bundle.json`, receta geométrica o STL, plantillas paramétricas base, checklist de progreso y prompt de iteración con contexto + errores.
 - **Deshacer / rehacer** con historial y aviso con botón **Deshacer**.
 - **Tema claro / oscuro** persistente.
 - **Autoguardado** en el navegador; sigue disponible al recargar.
@@ -137,6 +137,8 @@ npm run tauri:build
 │       ├── analysis.ts         métricas, joints, interpolación, potencia y colisiones OBB
 │       ├── project2.ts         proyecto .roboproj v2
 │       ├── contracts.ts        importadores bundle/assembly/electronics/system
+│       ├── geometry.ts         parser y generador local de STL desde geometry.shapes
+│       ├── templates.ts        plantillas paramétricas base (extremidad, pinza, brazo)
 │       ├── prompts.ts          plantillas del Prompt Kit y prompt de iteración
 │       ├── PromptKitModal.svelte
 │       ├── arduino.ts          generador de sketch Arduino (.ino)
@@ -149,7 +151,7 @@ npm run tauri:build
 │       ├── FabricationPanel.svelte
 │       └── TimelinePanel.svelte
 ├── tests/                      Vitest
-├── examples/modulo-e-f/        paquete real Módulo E+F (5 STL + bundle.json)
+├── examples/modulo-e-f/        paquete fiel Módulo E+F (20 STL + bundle.json con receta)
 ├── scripts/                    copia del HTML único, ejemplo Módulo E+F y smoke test
 ├── docs/                       guía del Prompt Kit, capturas
 ├── src-tauri/                  app de escritorio Tauri v2

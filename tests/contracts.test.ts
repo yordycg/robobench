@@ -118,6 +118,91 @@ describe('assembly.json', () => {
     });
   });
 
+  it('crea piezas desde geometry.shapes sin STL y agrupa piezas rígidas en joints.parts', () => {
+    const spec = parseAssemblyJson(
+      JSON.stringify({
+        name: 'Receta',
+        parts: [
+          {
+            id: 'base',
+            material: 'pla',
+            geometry: { shapes: [{ type: 'box', size: [40, 30, 8], position: [0, 0, 4] }] },
+          },
+          {
+            id: 'tube',
+            name: 'Tubo',
+            material: 'pvc',
+            geometry: { shapes: [{ type: 'cylinder', radius: 8, height: 60, position: [0, 0, 40] }] },
+          },
+          {
+            id: 'bracket',
+            name: 'Carcasa',
+            material: 'pla',
+            color: [6, 182, 212],
+            geometry: { shapes: [{ type: 'box', size: [24, 20, 10], position: [0, 0, 15] }] },
+          },
+        ],
+        joints: [
+          {
+            id: 'j_grupo',
+            name: 'Grupo rígido',
+            part: 'tube',
+            parts: ['tube', 'bracket'],
+            parent: 'base',
+            pivot: [0, 0, 12],
+            axis: 'x',
+            min: -45,
+            max: 45,
+            value: 0,
+          },
+        ],
+      }),
+    );
+    expect(spec.joints[0].parts).toEqual(['tube', 'bracket']);
+    const result = applyAssemblySpec(projectWith([]), spec);
+    expect(result.complete).toBe(true);
+    expect(result.missing).toEqual([]);
+    expect(result.generatedParts).toBe(3);
+    expect(result.matchedParts).toBe(3);
+    expect(result.project.parts).toHaveLength(3);
+    const tube = result.project.parts.find((p) => p.id === 'tube')!;
+    expect(tube.material).toBe('pvc');
+    expect(tube.metrics.closed).toBe(true);
+    expect(tube.stlBase64.length).toBeGreaterThan(100);
+    const bracket = result.project.parts.find((p) => p.id === 'bracket')!;
+    expect(bracket.color).toEqual([6, 182, 212]);
+    expect(result.project.joints[0]).toMatchObject({
+      id: 'j_grupo',
+      partId: 'tube',
+      partIds: ['tube', 'bracket'],
+      parentId: 'base',
+    });
+    // Reaplicar no duplica piezas ni joints.
+    const again = applyAssemblySpec(result.project, spec);
+    expect(again.project.parts).toHaveLength(3);
+    expect(again.generatedParts).toBe(0);
+    expect(again.project.joints).toHaveLength(1);
+  });
+
+  it('rechaza joints sin pieza y piezas inexistentes en parts', () => {
+    expect(() =>
+      parseAssemblyJson(
+        JSON.stringify({
+          parts: [{ file: 'a.stl' }],
+          joints: [{ pivot: [0, 0, 0], axis: 'y' }],
+        }),
+      ),
+    ).toThrow(/requiere "part" o "parts"/i);
+    expect(() =>
+      parseAssemblyJson(
+        JSON.stringify({
+          parts: [{ file: 'a.stl' }],
+          joints: [{ part: 'a', parts: ['a', 'fantasma'], pivot: [0, 0, 0], axis: 'y' }],
+        }),
+      ),
+    ).toThrow(/pieza inexistente/i);
+  });
+
   it('queda parcial si faltan STL y se completa al reaplicar', () => {
     const project = projectWith([fakePart('p1', 'base')]);
     const spec = parseAssemblyJson(assemblyJson);

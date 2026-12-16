@@ -1,6 +1,7 @@
 import {
   COMPONENT_PRESETS,
   MATERIALS,
+  jointPartIds,
   type Component,
   type Joint,
   type Part,
@@ -26,6 +27,8 @@ export interface ImportResult {
 export interface ModelPromptOptions {
   goal?: string;
   format?: ModelPromptFormat;
+  /** Cómo se pide la geometría: receta JSON paramétrica, STL o cualquiera. */
+  geometry?: 'recipe' | 'stl' | 'any';
 }
 
 export interface ElectronicsPromptOptions {
@@ -62,6 +65,29 @@ export interface IterationPromptOptions {
 
 const materialIds = MATERIALS.map((m) => m.id).join(', ');
 
+export const GEOMETRY_RECIPE_RULES = `## Receta geométrica paramétrica (preferida, sin STL)
+Si envías "geometry" en cada pieza, RoboBench genera el STL localmente y no necesitas transferir archivos .stl.
+- Todas las medidas en milímetros (mm), Z arriba; coordenadas de la pose de reposo del ensamble.
+- "geometry": { "shapes": [ ... ] } con primitivas:
+  - { "type": "box", "size": [x, y, z], "position": [x, y, z], "rotation": [rx, ry, rz] }
+  - { "type": "cylinder", "radius": r, "height": h, "axis": "x"|"y"|"z" (por defecto z), "position": [...], "rotation": [...], "segments": 24 }
+  - { "type": "tube", "outerRadius": ro, "innerRadius": ri, "height": h, "axis": "...", "position": [...], "rotation": [...] } (cilindro hueco)
+  - { "type": "sphere", "radius": r, "position": [...], "rotation": [...] }
+  - { "type": "torus", "radius": R, "tube": r, "position": [...], "rotation": [...] } (aro/guía; eje Z por defecto)
+- position y rotation son opcionales; rotation en grados Euler XYZ. Cada shape es sólido y cerrado.
+- "file" es opcional si la pieza trae "geometry"; si envías STL, conserva "file".
+- En "joints", "part" es la pieza primaria y "parts": ["pieza1", "pieza2", ...] opcional agrupa varias piezas rígidas movidas por el mismo joint (ej. tubo + carcasa + clips + pin).`;
+
+function geometryModeBlock(mode: 'recipe' | 'stl' | 'any'): string {
+  if (mode === 'recipe') return GEOMETRY_RECIPE_RULES;
+  if (mode === 'stl') {
+    return `## Geometría en STL
+- Exporta un archivo .stl cerrado por pieza; cada pieza lleva "file": "nombre.stl" y opcionalmente "geometry" no es necesario.`;
+  }
+  return `${GEOMETRY_RECIPE_RULES}
+- Alternativa: si prefieres exportar archivos .stl reales, cada pieza lleva "file": "nombre.stl" y no necesita "geometry".`;
+}
+
 export function buildModelPrompt(options: ModelPromptOptions = {}): string {
   const goal =
     options.goal?.trim() ||
@@ -84,8 +110,10 @@ export function buildModelPrompt(options: ModelPromptOptions = {}): string {
 - Cada malla debe ser cerrada, manifold, con volumen positivo y sin caras sueltas; no uses planos de espesor cero.
 - Exporta cada STL en la pose de reposo del ensamble (coordenadas del mundo del ensamble) y deja "transform" en position [0,0,0], o modela centrado en el origen e indica position/rotation/scale en assembly.json.
 - Los pivotes de los joints van en coordenadas del mundo en la pose de reposo; axis es "x", "y" o "z"; min, max y value están en grados (min < max y value dentro del rango).
-- Materiales permitidos: ${materialIds}.
+- Materiales permitidos: ${materialIds}. (pvc, steel y aluminum NO se imprimen en FDM; la plataforma los omite al laminar.)
 ${formatBlock}
+
+${geometryModeBlock(options.geometry ?? 'any')}
 
 ## Salida
 1) Lista breve de archivos .stl y la función de cada pieza.
@@ -97,17 +125,15 @@ ${formatBlock}
   "parts": [
     {
       "id": "base",
-      "file": "base.stl",
       "name": "Base",
       "material": "pla",
-      "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] }
+      "geometry": { "shapes": [{ "type": "box", "size": [60, 40, 12], "position": [0, 0, 6] }] }
     },
     {
       "id": "brazo",
-      "file": "brazo.stl",
       "name": "Brazo",
       "material": "pla",
-      "transform": { "position": [0, 0, 45], "rotation": [0, 0, 0], "scale": [1, 1, 1] }
+      "geometry": { "shapes": [{ "type": "box", "size": [16, 14, 70], "position": [0, 0, 54] }] }
     }
   ],
   "joints": [
@@ -116,7 +142,7 @@ ${formatBlock}
       "name": "Articulación del brazo",
       "part": "brazo",
       "parent": "base",
-      "pivot": [0, 0, 60],
+      "pivot": [0, 0, 19],
       "axis": "y",
       "min": -60,
       "max": 90,
@@ -125,7 +151,8 @@ ${formatBlock}
   ]
 }
 
-- En "joints", "part" y "parent" pueden referirse al id, file o name de una pieza de "parts"; omite "parent" (o usa null) si el joint va al mundo.
+- En "joints", "part" y "parent" pueden referirse al id, file o name de una pieza de "parts"; "parts" agrupa piezas rígidas adicionales; omite "parent" (o usa null) si el joint va al mundo.
+- Si la pieza trae "geometry", "file" no es necesario (RoboBench genera el STL localmente); si envías STL, usa "file" y puedes omitir "geometry".
 - No agregues componentes electrónicos aquí; eso va en el prompt de Electricidad.
 - Si algún dato no está especificado, elige cotas prudentes y anótalas en "notes".`;
 }
@@ -154,12 +181,14 @@ export function buildBundlePrompt(options: ModelPromptOptions = {}): string {
 
 ## 1) Geometría (obligatorio)
 - Unidades: milímetros (mm). Eje Z arriba.
-- Un archivo .stl por cada eslabón que se mueva de forma independiente. No fusiones piezas con movimiento distinto. Nombres cortos en minúsculas sin espacios (ej. base.stl, brazo.stl).
+- Un archivo .stl por cada eslabón que se mueva de forma independiente (o una receta "geometry" por pieza). No fusiones piezas con movimiento distinto. Nombres cortos en minúsculas sin espacios (ej. base.stl, brazo.stl).
 - Cada malla debe ser cerrada, manifold, con volumen positivo y sin caras sueltas; no uses planos de espesor cero.
 - Exporta cada STL en la pose de reposo del ensamble (coordenadas del mundo del ensamble) con "transform" en position [0,0,0], o modela centrado en el origen e indica position/rotation/scale en bundle.assembly.
 - Materiales permitidos: ${materialIds}. (pvc, steel y aluminum NO se imprimen en FDM; la plataforma los omite al laminar.)
 - Los pivotes de los joints van en coordenadas del mundo en la pose de reposo; axis es "x", "y" o "z"; min, max y value en grados (min < max y value dentro del rango).
 ${formatBlock}
+
+${geometryModeBlock(options.geometry ?? 'recipe')}
 
 ## 2) Electrónica (obligatorio)
 - Usa SOLO estos componentes y pines exactos:
@@ -181,11 +210,11 @@ ${componentLines}
     "name": "Nombre del mecanismo",
     "notes": "supuestos y cotas principales",
     "parts": [
-      { "id": "base", "file": "base.stl", "name": "Base", "material": "pla", "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } },
-      { "id": "brazo", "file": "brazo.stl", "name": "Brazo", "material": "pla", "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } }
+      { "id": "base", "name": "Base", "material": "pla", "geometry": { "shapes": [{ "type": "box", "size": [60, 40, 12], "position": [0, 0, 6] }] } },
+      { "id": "brazo", "name": "Brazo", "material": "pla", "geometry": { "shapes": [{ "type": "box", "size": [16, 14, 70], "position": [0, 0, 54] }] } }
     ],
     "joints": [
-      { "id": "j_brazo", "name": "Articulación del brazo", "part": "brazo", "parent": "base", "pivot": [0, 0, 60], "axis": "y", "min": -60, "max": 90, "value": 0 }
+      { "id": "j_brazo", "name": "Articulación del brazo", "part": "brazo", "parent": "base", "pivot": [0, 0, 19], "axis": "y", "min": -60, "max": 90, "value": 0 }
     ]
   },
   "electronics": {
@@ -238,8 +267,12 @@ export function buildIterationPrompt(options: IterationPromptOptions = {}): stri
   const jointLines = project?.joints.length
     ? project.joints
         .map(
-          (j) =>
-            `- id "${j.id}" · ${j.name} · pieza "${j.partId}" · padre ${j.parentId ?? 'mundo'} · pivote [${j.pivot.join(', ')}] · eje ${j.axis} · rango ${j.min}° a ${j.max}° · valor ${j.value}°`,
+          (j) => {
+        const members = jointPartIds(j)
+          .map((id) => project?.parts.find((p) => p.id === id)?.name ?? id)
+          .join(', ');
+        return `- id "${j.id}" · ${j.name} · pieza(s) [${members}] · padre ${j.parentId ?? 'mundo'} · pivote [${j.pivot.join(', ')}] · eje ${j.axis} · rango ${j.min}° a ${j.max}° · valor ${j.value}°`;
+      },
         )
         .join('\n')
     : '- (sin joints)';

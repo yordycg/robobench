@@ -1,13 +1,18 @@
 {
   "assembly": {
     "name": "Módulo E + F · Pierna 42 cm",
-    "notes": "Escala 1 u = 10 mm (coordenadas originales en cm, Y vertical -> RoboBench Z arriba). 4 joints: cadera, rodilla, tobillo y puntera. El tubo de PVC (Ø20 mm) y las uniones en T/codo usan material pvc (no imprimible); el soporte pélvico es PLA. Rangos convertidos al eje X de RoboBench: cadera = -hipDeg [-55°, 35°], puntera = -toeDeg [-55°, 0°].",
+    "notes": "Escala 1 u = 10 mm (coordenadas originales Y vertical -> Z arriba con rotación X +90°). Geometría fiel al visor CAD: carcasas impresas con bisagra/U, pines, tubos PVC, codo pélvico, unión en T, talón, puntera, clips, varilla y hub Arduino. Cada joint mueve un grupo rígido de piezas (parts). Materiales: pla/pvc/steel/aluminum; solo PLA se lamina. Rangos convertidos al eje X de RoboBench: cadera = -hipDeg [-55°, 35°], puntera = -toeDeg [-55°, 0°].",
     "parts": [
       {
-        "id": "pelvis",
-        "file": "pelvis.stl",
+        "id": "pelvis_mount",
+        "file": "pelvis_mount.stl",
         "name": "Pelvis · soporte Arduino",
         "material": "pla",
+        "color": [
+          2,
+          132,
+          199
+        ],
         "transform": {
           "position": [
             0,
@@ -24,13 +29,145 @@
             1,
             1
           ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "box",
+              "size": [
+                72,
+                12,
+                40
+              ],
+              "position": [
+                -45,
+                16,
+                458
+              ]
+            }
+          ]
         }
       },
       {
-        "id": "thigh",
-        "file": "thigh.stl",
+        "id": "pelvic_elbow",
+        "file": "pelvic_elbow.stl",
+        "name": "Codo PVC pélvico",
+        "material": "pvc",
+        "color": [
+          203,
+          213,
+          225
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 26,
+              "position": [
+                -13,
+                0,
+                418
+              ],
+              "axis": "x",
+              "segments": 24
+            },
+            {
+              "type": "sphere",
+              "radius": 12.5,
+              "position": [
+                0,
+                0,
+                418
+              ],
+              "segments": 20
+            },
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 24,
+              "position": [
+                0,
+                0,
+                406
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "hip_neck",
+        "file": "hip_neck.stl",
+        "name": "Cuello PVC cadera",
+        "material": "pvc",
+        "color": [
+          241,
+          245,
+          249
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 10,
+              "height": 10,
+              "position": [
+                0,
+                0,
+                385.5
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "thigh_tube",
+        "file": "thigh_tube.stl",
         "name": "Muslo PVC",
         "material": "pvc",
+        "color": [
+          241,
+          245,
+          249
+        ],
         "transform": {
           "position": [
             0,
@@ -47,13 +184,239 @@
             1,
             1
           ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 10,
+              "height": 120,
+              "position": [
+                0,
+                0,
+                287
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
         }
       },
       {
-        "id": "shin",
-        "file": "shin.stl",
+        "id": "hip_joint_housing",
+        "file": "hip_joint_housing.stl",
+        "name": "Carcasa bisagra cadera",
+        "material": "pla",
+        "color": [
+          6,
+          182,
+          212
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "box",
+              "size": [
+                32,
+                25,
+                6.5
+              ],
+              "position": [
+                0,
+                0,
+                377
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                5.2,
+                23,
+                19
+              ],
+              "position": [
+                -13.4,
+                0,
+                368
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                5.2,
+                23,
+                19
+              ],
+              "position": [
+                13.4,
+                0,
+                368
+              ]
+            },
+            {
+              "type": "cylinder",
+              "radius": 11,
+              "height": 20.5,
+              "position": [
+                0,
+                0,
+                365
+              ],
+              "axis": "x",
+              "segments": 24
+            },
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 13,
+              "position": [
+                0,
+                0,
+                353.5
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "hip_pin",
+        "file": "hip_pin.stl",
+        "name": "Pin bisagra cadera",
+        "material": "steel",
+        "color": [
+          245,
+          158,
+          11
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 3.4,
+              "height": 37,
+              "position": [
+                0,
+                0,
+                365
+              ],
+              "axis": "x",
+              "segments": 16
+            }
+          ]
+        }
+      },
+      {
+        "id": "thigh_clips",
+        "file": "thigh_clips.stl",
+        "name": "Clips guía-cables muslo",
+        "material": "pla",
+        "color": [
+          2,
+          132,
+          199
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "torus",
+              "radius": 11.6,
+              "tube": 1.8,
+              "position": [
+                0,
+                0,
+                320
+              ],
+              "rotation": [
+                0,
+                0,
+                0
+              ],
+              "segments": 28,
+              "tubeSegments": 10
+            },
+            {
+              "type": "torus",
+              "radius": 11.6,
+              "tube": 1.8,
+              "position": [
+                0,
+                0,
+                260
+              ],
+              "rotation": [
+                0,
+                0,
+                0
+              ],
+              "segments": 28,
+              "tubeSegments": 10
+            }
+          ]
+        }
+      },
+      {
+        "id": "shin_tube",
+        "file": "shin_tube.stl",
         "name": "Tibia PVC",
         "material": "pvc",
+        "color": [
+          241,
+          245,
+          249
+        ],
         "transform": {
           "position": [
             0,
@@ -70,13 +433,34 @@
             1,
             1
           ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 10,
+              "height": 120,
+              "position": [
+                0,
+                0,
+                140
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
         }
       },
       {
-        "id": "foot",
-        "file": "foot.stl",
-        "name": "Pie PVC (talón + T)",
-        "material": "pvc",
+        "id": "knee_joint_housing",
+        "file": "knee_joint_housing.stl",
+        "name": "Carcasa bisagra rodilla",
+        "material": "pla",
+        "color": [
+          6,
+          182,
+          212
+        ],
         "transform": {
           "position": [
             0,
@@ -93,13 +477,85 @@
             1,
             1
           ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "box",
+              "size": [
+                32,
+                25,
+                6.5
+              ],
+              "position": [
+                0,
+                0,
+                227
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                5.2,
+                23,
+                19
+              ],
+              "position": [
+                -13.4,
+                0,
+                218
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                5.2,
+                23,
+                19
+              ],
+              "position": [
+                13.4,
+                0,
+                218
+              ]
+            },
+            {
+              "type": "cylinder",
+              "radius": 11,
+              "height": 20.5,
+              "position": [
+                0,
+                0,
+                215
+              ],
+              "axis": "x",
+              "segments": 24
+            },
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 13,
+              "position": [
+                0,
+                0,
+                203.5
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
         }
       },
       {
-        "id": "toe",
-        "file": "toe.stl",
-        "name": "Puntera PVC",
-        "material": "pvc",
+        "id": "knee_pin",
+        "file": "knee_pin.stl",
+        "name": "Pin bisagra rodilla",
+        "material": "steel",
+        "color": [
+          245,
+          158,
+          11
+        ],
         "transform": {
           "position": [
             0,
@@ -115,6 +571,601 @@
             1,
             1,
             1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 3.4,
+              "height": 37,
+              "position": [
+                0,
+                0,
+                215
+              ],
+              "axis": "x",
+              "segments": 16
+            }
+          ]
+        }
+      },
+      {
+        "id": "shin_clips",
+        "file": "shin_clips.stl",
+        "name": "Clips guía-cables tibia",
+        "material": "pla",
+        "color": [
+          2,
+          132,
+          199
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "torus",
+              "radius": 11.6,
+              "tube": 1.8,
+              "position": [
+                0,
+                0,
+                173
+              ],
+              "rotation": [
+                0,
+                0,
+                0
+              ],
+              "segments": 28,
+              "tubeSegments": 10
+            },
+            {
+              "type": "torus",
+              "radius": 11.6,
+              "tube": 1.8,
+              "position": [
+                0,
+                0,
+                113
+              ],
+              "rotation": [
+                0,
+                0,
+                0
+              ],
+              "segments": 28,
+              "tubeSegments": 10
+            }
+          ]
+        }
+      },
+      {
+        "id": "ankle_joint_housing",
+        "file": "ankle_joint_housing.stl",
+        "name": "Carcasa bisagra tobillo",
+        "material": "pla",
+        "color": [
+          6,
+          182,
+          212
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "box",
+              "size": [
+                32,
+                25,
+                6.5
+              ],
+              "position": [
+                0,
+                0,
+                74
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                5.2,
+                23,
+                19
+              ],
+              "position": [
+                -13.4,
+                0,
+                65
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                5.2,
+                23,
+                19
+              ],
+              "position": [
+                13.4,
+                0,
+                65
+              ]
+            },
+            {
+              "type": "cylinder",
+              "radius": 11,
+              "height": 20.5,
+              "position": [
+                0,
+                0,
+                62
+              ],
+              "axis": "x",
+              "segments": 24
+            },
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 13,
+              "position": [
+                0,
+                0,
+                50.5
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "ankle_pin",
+        "file": "ankle_pin.stl",
+        "name": "Pin bisagra tobillo",
+        "material": "steel",
+        "color": [
+          245,
+          158,
+          11
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 3.4,
+              "height": 37,
+              "position": [
+                0,
+                0,
+                62
+              ],
+              "axis": "x",
+              "segments": 16
+            }
+          ]
+        }
+      },
+      {
+        "id": "foot_tube",
+        "file": "foot_tube.stl",
+        "name": "Tubo talón PVC",
+        "material": "pvc",
+        "color": [
+          241,
+          245,
+          249
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 10,
+              "height": 33,
+              "position": [
+                0,
+                36.5,
+                12.5
+              ],
+              "axis": "y",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "foot_fitting",
+        "file": "foot_fitting.stl",
+        "name": "Unión en T y codo pie PVC",
+        "material": "pvc",
+        "color": [
+          203,
+          213,
+          225
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 42,
+              "position": [
+                0,
+                0,
+                12.5
+              ],
+              "axis": "y",
+              "segments": 24
+            },
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 34,
+              "position": [
+                0,
+                0,
+                29.5
+              ],
+              "axis": "z",
+              "segments": 24
+            },
+            {
+              "type": "sphere",
+              "radius": 12.5,
+              "position": [
+                0,
+                53,
+                12.5
+              ],
+              "segments": 20
+            },
+            {
+              "type": "cylinder",
+              "radius": 12.5,
+              "height": 12,
+              "position": [
+                0,
+                53,
+                18.5
+              ],
+              "axis": "z",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "linkage_rod",
+        "file": "linkage_rod.stl",
+        "name": "Varilla tobillo-puntera",
+        "material": "aluminum",
+        "color": [
+          16,
+          185,
+          129
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 1.6,
+              "height": 43.863,
+              "position": [
+                16.5,
+                -21,
+                34
+              ],
+              "rotation": [
+                136.848,
+                0,
+                0
+              ],
+              "axis": "z",
+              "segments": 12
+            }
+          ]
+        }
+      },
+      {
+        "id": "toe_joint_housing",
+        "file": "toe_joint_housing.stl",
+        "name": "Unión en U puntera",
+        "material": "pla",
+        "color": [
+          6,
+          182,
+          212
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "box",
+              "size": [
+                28,
+                6.5,
+                17
+              ],
+              "position": [
+                0,
+                -23.5,
+                12.5
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                4.8,
+                21,
+                15
+              ],
+              "position": [
+                -11.6,
+                -33,
+                12.5
+              ]
+            },
+            {
+              "type": "box",
+              "size": [
+                4.8,
+                21,
+                15
+              ],
+              "position": [
+                11.6,
+                -33,
+                12.5
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "id": "toe_pin",
+        "file": "toe_pin.stl",
+        "name": "Pin puntera",
+        "material": "steel",
+        "color": [
+          245,
+          158,
+          11
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 3,
+              "height": 32,
+              "position": [
+                0,
+                -36,
+                12.5
+              ],
+              "axis": "x",
+              "segments": 16
+            }
+          ]
+        }
+      },
+      {
+        "id": "toe_tube",
+        "file": "toe_tube.stl",
+        "name": "Tubo puntera PVC",
+        "material": "pvc",
+        "color": [
+          241,
+          245,
+          249
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 10,
+              "height": 38,
+              "position": [
+                0,
+                -58,
+                12.5
+              ],
+              "axis": "y",
+              "segments": 24
+            }
+          ]
+        }
+      },
+      {
+        "id": "toe_cap",
+        "file": "toe_cap.stl",
+        "name": "Tapa puntera PVC",
+        "material": "pvc",
+        "color": [
+          203,
+          213,
+          225
+        ],
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "geometry": {
+          "shapes": [
+            {
+              "type": "cylinder",
+              "radius": 11.25,
+              "height": 8,
+              "position": [
+                0,
+                -79,
+                12.5
+              ],
+              "axis": "y",
+              "segments": 24
+            }
           ]
         }
       }
@@ -123,8 +1174,15 @@
       {
         "id": "j_hip",
         "name": "Cadera",
-        "part": "thigh",
-        "parent": "pelvis",
+        "part": "thigh_tube",
+        "parts": [
+          "thigh_tube",
+          "hip_joint_housing",
+          "hip_pin",
+          "thigh_clips",
+          "hip_neck"
+        ],
+        "parent": "pelvis_mount",
         "pivot": [
           0,
           0,
@@ -138,8 +1196,14 @@
       {
         "id": "j_knee",
         "name": "Rodilla",
-        "part": "shin",
-        "parent": "thigh",
+        "part": "shin_tube",
+        "parts": [
+          "shin_tube",
+          "knee_joint_housing",
+          "knee_pin",
+          "shin_clips"
+        ],
+        "parent": "thigh_tube",
         "pivot": [
           0,
           0,
@@ -153,8 +1217,15 @@
       {
         "id": "j_ankle",
         "name": "Tobillo",
-        "part": "foot",
-        "parent": "shin",
+        "part": "ankle_joint_housing",
+        "parts": [
+          "ankle_joint_housing",
+          "ankle_pin",
+          "foot_tube",
+          "foot_fitting",
+          "linkage_rod"
+        ],
+        "parent": "shin_tube",
         "pivot": [
           0,
           0,
@@ -168,11 +1239,17 @@
       {
         "id": "j_toe",
         "name": "Puntera",
-        "part": "toe",
-        "parent": "foot",
+        "part": "toe_joint_housing",
+        "parts": [
+          "toe_joint_housing",
+          "toe_pin",
+          "toe_tube",
+          "toe_cap"
+        ],
+        "parent": "foot_fitting",
         "pivot": [
           0,
-          32,
+          -32,
           12.5
         ],
         "axis": "x",
@@ -189,23 +1266,33 @@
         "kind": "arduino_uno",
         "name": "Arduino UNO (Módulo B)",
         "position": [
-          -26,
-          -5,
+          -48,
+          8.5,
           452
+        ],
+        "rotation": [
+          90,
+          0,
+          0
         ]
       },
       {
         "id": "power",
         "kind": "power_5v",
-        "name": "Bus externo 6V 5A",
+        "name": "Bus externo 6V 8A",
         "position": [
-          35,
+          -42,
+          7,
+          423
+        ],
+        "rotation": [
+          90,
           0,
-          440
+          0
         ],
         "props": {
           "voltage": 6,
-          "currentA": 5
+          "currentA": 8
         }
       },
       {
@@ -213,19 +1300,19 @@
         "kind": "switch",
         "name": "Interruptor",
         "position": [
-          10,
-          40,
-          440
+          0,
+          20,
+          438
         ]
       },
       {
         "id": "fuse",
         "kind": "fuse",
-        "name": "Fusible 5A",
+        "name": "Fusible 8A",
         "position": [
-          10,
-          62,
-          440
+          20,
+          20,
+          438
         ]
       },
       {
@@ -236,26 +1323,41 @@
           -26,
           0,
           365
+        ],
+        "rotation": [
+          0,
+          90,
+          0
         ]
       },
       {
         "id": "servo_knee",
-        "kind": "servo_mg90",
-        "name": "Servo Rodilla MG90S",
+        "kind": "servo_mg996",
+        "name": "Servo Rodilla MG996R",
         "position": [
           -25,
           0,
           215
+        ],
+        "rotation": [
+          0,
+          90,
+          0
         ]
       },
       {
         "id": "servo_ankle",
-        "kind": "servo_mg90",
-        "name": "Servo Tobillo MG90S",
+        "kind": "servo_mg996",
+        "name": "Servo Tobillo MG996R",
         "position": [
           -24,
           0,
           62
+        ],
+        "rotation": [
+          0,
+          90,
+          0
         ]
       }
     ],
@@ -409,7 +1511,7 @@
       {
         "time": 1,
         "jointId": "j_toe",
-        "value": -30
+        "value": 0
       },
       {
         "time": 2,

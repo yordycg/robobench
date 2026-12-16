@@ -95,6 +95,19 @@ describe('prompts del Prompt Kit', () => {
     expect(prompt).toContain('"system"');
     expect(prompt).toContain('build123d');
     expect(prompt).toContain('servo_mg996');
+    expect(prompt).toContain('"geometry"');
+    expect(prompt).toContain('shapes');
+    expect(prompt).toContain('torus');
+    expect(prompt).toContain('"parts"');
+  });
+
+  it('la receta geométrica es opcional y el modo STL no la exige', () => {
+    const recipe = buildBundlePrompt({ goal: 'pinza', geometry: 'recipe' });
+    const stl = buildBundlePrompt({ goal: 'pinza', geometry: 'stl' });
+    expect(recipe).toContain('Receta geométrica paramétrica');
+    expect(recipe).toContain('tube');
+    expect(stl).toContain('Geometría en STL');
+    expect(stl).not.toContain('Receta geométrica paramétrica (preferida');
   });
 
   it('prompt de iteración empaqueta contexto, alimentación, colisiones y cama', () => {

@@ -40,6 +40,8 @@
     COMPONENT_PRESETS,
     MATERIALS,
     componentPreset,
+    jointForPart,
+    jointPartIds,
     materialById,
     type Component,
     type ComponentKind,
@@ -192,16 +194,19 @@
   );
   let isEmpty = $derived(project.parts.length === 0 && project.components.length === 0);
   let jointOfPart = $derived(
-    selectedPart ? project.joints.find((j) => j.partId === selectedPart?.id) ?? null : null,
+    selectedPart ? jointForPart(project.joints, selectedPart.id) : null,
   );
   let parentOptions = $derived(
     selectedJoint
-      ? project.parts.filter(
-          (p) =>
-            p.id !== selectedJoint?.partId &&
-            project.joints.some((j) => j.partId === p.id) &&
-            !wouldCycle(selectedJoint!.partId, p.id, project.joints),
-        )
+      ? (() => {
+          const members = new Set(jointPartIds(selectedJoint));
+          return project.parts.filter(
+            (p) =>
+              !members.has(p.id) &&
+              jointForPart(project.joints, p.id) !== null &&
+              ![...members].some((member) => wouldCycle(member, p.id, project.joints)),
+          );
+        })()
       : [],
   );
   let poseCollisions = $derived(
@@ -728,10 +733,12 @@
 
   function deletePart(id: string) {
     recordUndo('Eliminar pieza');
-    const removedJoints = project.joints.filter((j) => j.partId === id || j.parentId === id);
+    const removedJoints = project.joints.filter(
+      (j) => jointPartIds(j).includes(id) || j.parentId === id,
+    );
     const removedIds = new Set(removedJoints.map((j) => j.id));
     project.parts = project.parts.filter((p) => p.id !== id);
-    project.joints = project.joints.filter((j) => !removedIds.has(j.id) && j.partId !== id);
+    project.joints = project.joints.filter((j) => !removedIds.has(j.id));
     project.sequence = project.sequence.filter((k) => !removedIds.has(k.jointId));
     pose = Object.fromEntries(
       Object.entries(pose).filter(([jointId]) => !removedIds.has(jointId)),
@@ -743,7 +750,7 @@
   function addJoint(partId: string) {
     const part = project.parts.find((p) => p.id === partId);
     if (!part) return;
-    const existing = project.joints.find((j) => j.partId === partId);
+    const existing = jointForPart(project.joints, partId);
     if (existing) {
       selected = { type: 'joint', id: existing.id };
       return;
@@ -774,7 +781,13 @@
   function updateJoint(id: string, patch: Partial<Joint>) {
     if (patch.parentId !== undefined && patch.parentId) {
       const joint = project.joints.find((j) => j.id === id);
-      if (joint && wouldCycle(joint.partId, patch.parentId, project.joints)) {
+      if (
+        joint &&
+        (jointPartIds(joint).includes(patch.parentId) ||
+          jointPartIds(joint).some((member) =>
+            wouldCycle(member, patch.parentId ?? null, project.joints),
+          ))
+      ) {
         showStatus('Ese padre crearía un ciclo');
         return;
       }
@@ -1460,7 +1473,7 @@
             </div>
             <div class="list">
               {#each filteredParts as part}
-                {@const joint = project.joints.find((j) => j.partId === part.id)}
+                {@const joint = jointForPart(project.joints, part.id)}
                 <div class="part-row" class:active={selected?.type === 'part' && selected.id === part.id}>
                   <button class="part-main" onclick={() => select({ type: 'part', id: part.id })}>
                     <span class="part-label">{part.name}</span>
@@ -1639,7 +1652,12 @@
               <div class="section">
                 <div class="panel-head"><span class="panel-title">Joint</span><span class="kind">revoluta</span></div>
                 <input class="name-input" value={selectedJoint.name} oninput={(e) => updateJoint(selectedJoint.id, { name: e.currentTarget.value })} aria-label="Nombre del joint" />
-                <p class="muted">Pieza: {project.parts.find((p) => p.id === selectedJoint.partId)?.name ?? '—'}</p>
+                <p class="muted">
+                  Piezas ({jointPartIds(selectedJoint).length}):
+                  {jointPartIds(selectedJoint)
+                    .map((id) => project.parts.find((p) => p.id === id)?.name ?? id)
+                    .join(', ')}
+                </p>
                 <label class="field">Padre
                   <select value={selectedJoint.parentId ?? ''} onchange={(e) => updateJoint(selectedJoint.id, { parentId: e.currentTarget.value || null })}>
                     <option value="">Mundo</option>

@@ -78,10 +78,15 @@ function sanitizeJoint(raw: unknown): Joint {
   }
   if (!isVec3(j.pivot)) throw new Error(`Pivote inválido en ${j.name ?? j.id}`);
   const axis = j.axis === 'x' || j.axis === 'y' || j.axis === 'z' ? j.axis : 'y';
+  const members = Array.isArray(j.partIds)
+    ? j.partIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+  const allMembers = [j.partId, ...members.filter((id) => id !== j.partId)];
   return {
     id: j.id,
     name: typeof j.name === 'string' ? j.name : 'Joint',
     partId: j.partId,
+    ...(allMembers.length > 1 ? { partIds: allMembers } : {}),
     parentId: typeof j.parentId === 'string' ? j.parentId : null,
     pivot: j.pivot,
     axis,
@@ -160,7 +165,9 @@ export function parseProject(text: string): Project {
   const partIds = new Set(parts.map((p) => p.id));
   const joints = Array.isArray(raw.joints) ? raw.joints.map(sanitizeJoint) : [];
   for (const joint of joints) {
-    if (!partIds.has(joint.partId)) throw new Error(`Joint sin pieza: ${joint.name}`);
+    for (const id of [joint.partId, ...(joint.partIds ?? [])]) {
+      if (!partIds.has(id)) throw new Error(`Joint sin pieza: ${joint.name}`);
+    }
     if (joint.parentId && !partIds.has(joint.parentId)) {
       throw new Error(`Joint con padre inexistente: ${joint.name}`);
     }

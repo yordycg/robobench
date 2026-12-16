@@ -2,6 +2,7 @@
   import Icon from './Icon.svelte';
   import type { Project } from './model';
   import type { CollisionSweepResult, PowerCheck } from './analysis';
+  import { PARAMETRIC_TEMPLATES, type ParametricTemplate } from './templates';
   import {
     buildBundlePrompt,
     buildElectronicsPrompt,
@@ -96,8 +97,10 @@
 
   let bundleGoal = $state('');
   let bundleFormat = $state<ModelPromptFormat>('any');
+  let bundleGeometry = $state<'recipe' | 'stl' | 'any'>('recipe');
   let modelGoal = $state('');
   let modelFormat = $state<ModelPromptFormat>('any');
+  let modelGeometry = $state<'recipe' | 'stl' | 'any'>('any');
   let electronicsGoal = $state('');
   let systemGoal = $state('');
   let printerQuery = $state('');
@@ -111,10 +114,18 @@
   let activeTab = $derived(TABS.find((item) => item.id === tab) ?? TABS[0]);
   let prompt = $derived.by(() => {
     if (tab === 'bundle') {
-      return buildBundlePrompt({ goal: bundleGoal, format: bundleFormat });
+      return buildBundlePrompt({
+        goal: bundleGoal,
+        format: bundleFormat,
+        geometry: bundleGeometry,
+      });
     }
     if (tab === 'model') {
-      return buildModelPrompt({ goal: modelGoal, format: modelFormat });
+      return buildModelPrompt({
+        goal: modelGoal,
+        format: modelFormat,
+        geometry: modelGeometry,
+      });
     }
     if (tab === 'electronics') return buildElectronicsPrompt({ goal: electronicsGoal });
     if (tab === 'system') {
@@ -203,6 +214,16 @@
     await copyText(iterationPrompt, 'Contexto + errores copiado al portapapeles');
   }
 
+  function loadTemplate(template: ParametricTemplate) {
+    const result = onImportBundle(JSON.stringify(template.bundle));
+    feedback = result;
+    if (result.ok) {
+      bundleExpected = result.expected ?? null;
+      pasteOpen = false;
+      pasteText = '';
+    }
+  }
+
   async function readJsonFile(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -289,19 +310,43 @@
           />
         </label>
         <label class="pk-field">
-          Formato de salida de los STL
+          Formato de salida de los STL (si usas STL)
           <select bind:value={bundleFormat}>
             <option value="any">Sin preferencia (la IA elige)</option>
             <option value="build123d">build123d (Python)</option>
             <option value="cad">Guía CAD paramétrico (FreeCAD / Fusion)</option>
           </select>
         </label>
+        <label class="pk-field">
+          Geometría
+          <select bind:value={bundleGeometry}>
+            <option value="recipe">Receta paramétrica JSON (recomendado, sin STL)</option>
+            <option value="stl">STL + bundle.json</option>
+            <option value="any">Sin preferencia</option>
+          </select>
+        </label>
         <p class="pk-note">
-          Salida esperada: los archivos <code>.stl</code> (mm, Z arriba) + un único{' '}
-          <code>bundle.json</code> con <code>assembly</code>, <code>electronics</code> y{' '}
-          <code>system</code>. Importa primero los STL y luego pega el bundle aquí; se aplica en
-          orden: piezas → joints → electrónica → secuencia.
+          Salida esperada: un único <code>bundle.json</code> con <code>assembly</code>,{' '}
+          <code>electronics</code> y <code>system</code>. Cada pieza puede traer{' '}
+          <code>geometry.shapes</code> (primitivas en mm, Z arriba) para que RoboBench genere los
+          STL localmente; si la IA entrega <code>.stl</code>, importa primero los archivos y luego
+          pega el bundle. Se aplica en orden: piezas → joints → electrónica → secuencia.
         </p>
+        <div class="pk-templates">
+          <span class="pk-section-title">Plantillas paramétricas base (sin STL)</span>
+          <div class="pk-template-list">
+            {#each PARAMETRIC_TEMPLATES as template}
+              <button
+                class="pk-template"
+                onclick={() => loadTemplate(template)}
+                title={template.description}
+              >
+                <b>{template.label}</b>
+                <span>{template.description}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
         <div class="pk-checklist" aria-label="Progreso de importación">
           <span class="pk-checklist-title">Progreso del proyecto</span>
           {#each progressRows as row}
@@ -329,10 +374,19 @@
             <option value="cad">Guía CAD paramétrico (FreeCAD / Fusion)</option>
           </select>
         </label>
+        <label class="pk-field">
+          Geometría
+          <select bind:value={modelGeometry}>
+            <option value="any">Sin preferencia (receta o STL)</option>
+            <option value="recipe">Receta paramétrica JSON (sin STL)</option>
+            <option value="stl">STL + assembly.json</option>
+          </select>
+        </label>
         <p class="pk-note">
-          Salida esperada: uno o varios <code>.stl</code> + <code>assembly.json</code>. Importa primero
-          los STL en RoboBench y luego pega el JSON aquí; si aún faltan STL, el ensamblaje queda
-          pendiente y se aplica al importarlos.
+          Salida esperada: uno o varios <code>.stl</code> + <code>assembly.json</code>, o un{' '}
+          <code>assembly.json</code> con <code>geometry.shapes</code> por pieza (RoboBench genera el
+          STL localmente). Si faltan STL sin receta, el ensamblaje queda pendiente y se aplica al
+          importarlos.
         </p>
       {:else if tab === 'electronics'}
         <label class="pk-field">
@@ -750,6 +804,43 @@
   .pk-warning .pk-btn {
     justify-self: start;
     color: var(--ink, #ecece8);
+  }
+  .pk-templates {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--rule-strong, #3a404a);
+    border-radius: 5px;
+    background: var(--surface, #25282d);
+  }
+  .pk-template-list {
+    display: grid;
+    gap: 5px;
+  }
+  .pk-template {
+    display: grid;
+    gap: 2px;
+    text-align: left;
+    padding: 7px 9px;
+    border: 1px solid var(--rule-strong, #3a404a);
+    border-radius: 4px;
+    background: var(--panel, #1e2023);
+    color: var(--ink, #ecece8);
+    cursor: pointer;
+    height: auto;
+    white-space: normal;
+  }
+  .pk-template:hover {
+    border-color: var(--teal, #14b8a6);
+  }
+  .pk-template b {
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .pk-template span {
+    font-size: 10px;
+    line-height: 1.4;
+    color: var(--muted, #9398a1);
   }
   .pk-iteration {
     display: grid;
