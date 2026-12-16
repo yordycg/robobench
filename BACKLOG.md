@@ -1,5 +1,7 @@
 # Plataforma — backlog v1.2
 
+> Implementado y en `review` el 2026-12-16: **Prompt Kit** (4 pestañas + contratos `assembly.json`, `electronics.json`, `system.json`, `printer.json`), **ejemplo guiado embebido**, ayuda ampliada (`Primeros pasos`, `Conceptos`, `Atajos`) y estado vacío con 3 acciones. Verificado con 40 tests Vitest, `svelte-check` 0/0, build único y E2E de UI.
+>
 > La base UI/UX **v1.1** (layout L1 Braun × WebCAD, tema oscuro sin controles blancos, undo/redo + toast y timeline por joint) quedó implementada y validada visualmente el 2026-12-14 (`F0-51`, `F0-52`, `F0-53` en `review`).
 
 ## 1. Prompt Kit portable + contrato de importación (`F0-56`)
