@@ -1,0 +1,89 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  portable:
+    name: Portable offline HTML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
+      - run: npm run build:single
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robobench-portable-html
+          path: RoboBench.html
+          if-no-files-found: error
+
+  windows:
+    name: Windows installers (NSIS + MSI)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - run: npm ci
+      - run: npm run tauri:build -- --bundles nsis,msi
+      - name: Prepare stable asset names
+        shell: pwsh
+        run: |
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $nsis) { throw "No NSIS installer found in bundle/nsis" }
+          Copy-Item $nsis.FullName "RoboBench_setup_x64.exe" -Force
+          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $msi) { throw "No MSI installer found in bundle/msi" }
+          Copy-Item $msi.FullName "RoboBench_x64.msi" -Force
+          Get-Item RoboBench_setup_x64.exe, RoboBench_x64.msi | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robobench-windows
+          path: |
+            RoboBench_setup_x64.exe
+            RoboBench_x64.msi
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [portable, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: robobench-portable-html
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: robobench-windows
+          path: release-assets
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -lh release-assets
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "RoboBench $TAG" --generate-notes
+          fi

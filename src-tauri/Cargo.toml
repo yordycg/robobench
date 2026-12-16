@@ -1,0 +1,21 @@
+[package]
+name = "robobench"
+version = "1.2.0"
+description = "Offline STL workbench for robotic assemblies, electronics, motion and 3D printing"
+authors = ["Yordy Carmona"]
+license = "MIT"
+repository = "https://github.com/yordycg/robobench"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "robobench_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
