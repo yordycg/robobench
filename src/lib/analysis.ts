@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { BufferGeometry } from 'three';
-import { jointForPart, jointPartIds } from './model';
+import { jointPartIds } from './model';
 import type {
   Component,
   Joint,
@@ -405,6 +405,7 @@ export function checkCollisions(
 ): CollisionPair[] {
   const margin = Math.max(0, options.marginMm ?? 0);
   const ignored = new Set<string>();
+  const jointsByPart = jointsByPartMap(joints);
   for (const joint of joints) {
     const members = jointPartIds(joint);
     // Piezas del mismo grupo rígido no deben chocar entre sí.
@@ -414,7 +415,14 @@ export function checkCollisions(
       }
     }
     if (options.ignoreParentChild !== false && joint.parentId) {
-      for (const member of members) ignored.add(pairKey(member, joint.parentId));
+      // El grupo hijo es adyacente al grupo rígido del padre (o a la pieza padre estática).
+      const parentJoint = jointsByPart.get(joint.parentId);
+      const parentMembers = parentJoint ? jointPartIds(parentJoint) : [joint.parentId];
+      for (const member of members) {
+        for (const parentMember of parentMembers) {
+          if (member !== parentMember) ignored.add(pairKey(member, parentMember));
+        }
+      }
     }
   }
   for (const [a, b] of options.ignorePairs ?? []) ignored.add(pairKey(a, b));

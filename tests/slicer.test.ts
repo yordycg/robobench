@@ -160,6 +160,30 @@ describe('slicer', () => {
     expect(max[2]).toBeLessThan(11);
   });
 
+  it('no extruye relleno entre piezas distintas al laminar varias', () => {
+    const printer = BASE_PRINTERS.find((p) => p.id === 'anet-et4-pro')!;
+    const parts = [
+      makePart('a', 'PLA', [20, 20, 10], [-60, 0, 0]),
+      makePart('b', 'PLA', [20, 20, 10], [60, 0, 0]),
+    ];
+    const res = slicePartsToGcode(parts, printer, {
+      ...DEFAULT_PRINT_SETTINGS,
+      layerHeightMm: 0.5,
+      infillPct: 25,
+    });
+    expect(res.partCount).toBe(2);
+    let maxExtrudeLength = 0;
+    for (const seg of res.parsed.segments) {
+      if (!seg.extrude) continue;
+      maxExtrudeLength = Math.max(
+        maxExtrudeLength,
+        Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1),
+      );
+    }
+    // Un cubo de 20 mm nunca necesita una extrusión recta más larga que su diagonal.
+    expect(maxExtrudeLength).toBeLessThan(31);
+  });
+
   it('omits a selected non-printable part unless forced', () => {
     const printer = BASE_PRINTERS.find((p) => p.id === 'anet-et4-pro')!;
     const parts = [makePart('tube', 'pvc', [20, 20, 10])];

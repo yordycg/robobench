@@ -67,47 +67,50 @@ function loadModuloEFProject(): Project {
 }
 
 describe('paquete real Módulo E + Módulo F (fiel)', () => {
-  it('contiene 20 STL separados, receta de geometría y 4 joints con grupos rígidos', () => {
-    expect(bundle.assembly.parts).toHaveLength(20);
+  it('contiene 23 STL separados, receta de geometría y 4 joints con grupos rígidos', () => {
+    expect(bundle.assembly.parts).toHaveLength(23);
     expect(bundle.assembly.joints).toHaveLength(4);
     for (const part of bundle.assembly.parts) {
       expect(statSync(join(exampleDir, part.file!)).size).toBeGreaterThan(100);
       expect(part.geometry?.shapes.length).toBeGreaterThan(0);
     }
     const project = loadModuloEFProject();
-    expect(project.parts).toHaveLength(20);
+    expect(project.parts).toHaveLength(23);
     expect(project.joints.map((j) => j.id)).toEqual(['j_hip', 'j_knee', 'j_ankle', 'j_toe']);
     const hipMemberNames = jointPartIds(project.joints[0]).map(
       (id) => project.parts.find((p) => p.id === id)?.name,
     );
     expect(hipMemberNames).toEqual([
       'Muslo PVC',
-      'Carcasa bisagra cadera',
+      'Tambor bisagra cadera',
       'Pin bisagra cadera',
       'Clips guía-cables muslo',
-      'Cuello PVC cadera',
+      'Bracket bisagra rodilla',
+      'Pin bisagra rodilla',
     ]);
     const toeMemberNames = jointPartIds(project.joints[3]).map(
       (id) => project.parts.find((p) => p.id === id)?.name,
     );
-    expect(toeMemberNames).toContain('Tubo puntera PVC');
+    expect(toeMemberNames).toEqual(['Tubo puntera PVC', 'Tapa puntera PVC']);
     expect(project.components).toHaveLength(7);
+    expect(project.components.find((c) => c.id === 'servo_knee')?.jointId).toBe('j_hip');
+    expect(project.components.find((c) => c.id === 'servo_ankle')?.jointId).toBe('j_knee');
     expect(project.sequence).toHaveLength(20);
     const byName = new Map(project.parts.map((p) => [p.name, p]));
     expect(byName.get('Muslo PVC')?.material).toBe('pvc');
-    expect(byName.get('Carcasa bisagra rodilla')?.material).toBe('pla');
+    expect(byName.get('Bracket bisagra rodilla')?.material).toBe('pla');
     expect(byName.get('Pelvis · soporte Arduino')?.material).toBe('pla');
   });
 
-  it('genera las 20 piezas solo con bundle.json (geometry.shapes, sin STL)', () => {
+  it('genera las 23 piezas solo con bundle.json (geometry.shapes, sin STL)', () => {
     const assembly = applyAssemblySpec(
       { ...createProject(), name: 'Receta' },
       bundle.assembly,
     );
     expect(assembly.complete).toBe(true);
     expect(assembly.missing).toEqual([]);
-    expect(assembly.generatedParts).toBe(20);
-    expect(assembly.project.parts).toHaveLength(20);
+    expect(assembly.generatedParts).toBe(23);
+    expect(assembly.project.parts).toHaveLength(23);
     expect(assembly.project.joints).toHaveLength(4);
     for (const part of assembly.project.parts) {
       expect(part.stlBase64.length).toBeGreaterThan(100);
@@ -136,11 +139,11 @@ describe('paquete real Módulo E + Módulo F (fiel)', () => {
     expect(sweep.events).toEqual([]);
   });
 
-  it('lamina solo las 7 piezas imprimibles y reporta 13 no imprimibles omitidas', () => {
+  it('lamina solo las 10 piezas imprimibles y reporta 13 no imprimibles omitidas', () => {
     const project = loadModuloEFProject();
     const printer = BASE_PRINTERS.find((p) => p.id === 'anet-et4-pro')!;
     const printable = project.parts.filter((p) => ['pla', 'petg', 'tpu'].includes(p.material));
-    expect(printable).toHaveLength(7);
+    expect(printable).toHaveLength(10);
     for (const part of printable) {
       expect(checkBedFit(bboxSize(part), printer).fits).toBe(true);
     }
@@ -150,7 +153,7 @@ describe('paquete real Módulo E + Módulo F (fiel)', () => {
       layerHeightMm: 0.5,
       infillPct: 0,
     });
-    expect(result.partCount).toBe(7);
+    expect(result.partCount).toBe(10);
     expect(result.skippedNonPrintable).toHaveLength(13);
     expect(result.parsed.stats.layerCount).toBeGreaterThan(20);
     const [bx, by, bz] = printer.buildVolume;

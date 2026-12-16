@@ -6,7 +6,7 @@
  *   npm run test:e2e
  *
  * Variables opcionales: PLATFORM_URL, CHROME_PATH.
- * Usa el paquete de ejemplo `examples/modulo-e-f/` (20 STL + bundle.json) y una plantilla paramétrica.
+ * Usa el paquete de ejemplo `examples/modulo-e-f/` (23 STL + bundle.json) y una plantilla paramétrica.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -49,6 +49,7 @@ const exampleDir = join(process.cwd(), 'examples', 'modulo-e-f');
 const bundlePath = join(exampleDir, 'bundle.json');
 const exampleBundle = JSON.parse(readFileSync(bundlePath, 'utf8'));
 const stlFiles = exampleBundle.assembly.parts.map((part) => join(exampleDir, part.file));
+const partCount = exampleBundle.assembly.parts.length;
 const browser = await chromium.launch({
   executablePath,
   headless: true,
@@ -91,8 +92,8 @@ try {
   await page
     .locator('header input[type="file"][accept*=".stl"]')
     .setInputFiles(stlFiles);
-  await page.waitForFunction(() => document.body.innerText.includes('20P ·'));
-  check(true, '20 STL del Módulo E+F importados');
+  await page.waitForFunction((n) => document.body.innerText.includes(`${n}P ·`), partCount);
+  check(true, `${partCount} STL del Módulo E+F importados`);
 
   // Importar bundle.json en el flujo 1ª Iteración.
   await page.getByRole('button', { name: /Pegar \/ Importar JSON/ }).click();
@@ -100,7 +101,10 @@ try {
   await page.getByRole('button', { name: 'Importar JSON', exact: true }).click();
   await page.waitForFunction(() => document.body.innerText.includes('Bundle importado'));
   const modalText = await page.locator('.pk-modal').innerText();
-  check(modalText.includes('20 / 20'), 'checklist de progreso muestra 20 / 20 piezas y keyframes');
+  check(
+    modalText.includes(`${partCount} / ${partCount}`) && modalText.includes('20 / 20'),
+    `checklist de progreso muestra ${partCount} / ${partCount} piezas y 20 / 20 keyframes`,
+  );
   check(true, 'bundle.json importado en orden assembly → electronics → system');
 
   // Cerrar modal; debe quedar en Sistema con timeline.
@@ -142,15 +146,15 @@ try {
   await page.waitForFunction(() => document.body.innerText.includes('Validación de cama'));
   await page.waitForFunction(() => document.body.innerText.includes('Dentro de volumen'));
   let fabText = await page.locator('aside.hud-right').innerText();
-  check(fabText.includes('7 STL'), 'validación de cama lista solo las 7 piezas imprimibles');
+  check(fabText.includes('10 STL'), 'validación de cama lista solo las 10 piezas imprimibles');
   check(!fabText.includes('No imprimible'), 'PVC/acero/aluminio omitidos por defecto');
   await page.locator('.check-row input[type="checkbox"]').check();
   await page.waitForFunction(() => document.body.innerText.includes('No imprimible'));
   fabText = await page.locator('aside.hud-right').innerText();
-  check(fabText.includes('20 STL'), 'casilla manual incluye las 13 piezas no imprimibles');
+  check(fabText.includes(`${partCount} STL`), 'casilla manual incluye las piezas no imprimibles');
   await page.getByRole('button', { name: /Laminar imprimibles/ }).click();
   await page.waitForFunction(() => document.body.innerText.includes('Dentro de volumen'));
-  check(true, 'laminado de las 7 imprimibles dentro de la cama');
+  check(true, 'laminado de las 10 imprimibles dentro de la cama');
 
   // Exportar ensamble STL sigue funcionando.
   const [stlDownload] = await Promise.all([

@@ -79,6 +79,8 @@ export interface Component {
   color: Vec3;
   transform: PartTransform;
   visible: boolean;
+  /** Joint al que va montado el componente (se mueve con ese grupo rígido). */
+  jointId?: string;
   pins: Pin[];
   props: {
     voltage?: number;

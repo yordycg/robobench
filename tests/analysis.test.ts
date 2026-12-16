@@ -167,10 +167,22 @@ describe('colisiones cinemáticas', () => {
       ...joint('j_group', 'tube', 'base'),
       partIds: ['tube', 'bracket'],
     };
+    // La prueba de choque usa un padre estático directo; más abajo se amplía al grupo padre.
     expect(checkCollisions([base, tube, bracket, far], [groupJoint])).toHaveLength(0);
     // El bracket es parte del mismo grupo rígido; no choca consigo mismo ni con el tubo.
     const hits = checkCollisions([tube, bracket], [groupJoint], {}, { ignoreParentChild: false });
     expect(hits).toHaveLength(0);
+    // También se ignora el choque contra cualquier pieza del grupo padre.
+    const parentBracket = solidPart('parent_bracket', [30, 30, 12], [0, 0, 20]);
+    const parentBase = solidPart('parent_base', [20, 20, 20], [-20, 0, 0]);
+    const parentJoint: Joint = {
+      ...joint('j_parent', 'parent_base', null),
+      partIds: ['parent_base', 'parent_bracket'],
+    };
+    const linkedJoint: Joint = { ...groupJoint, parentId: 'parent_base' };
+    expect(
+      checkCollisions([parentBase, parentBracket, tube, bracket, far], [parentJoint, linkedJoint]),
+    ).toHaveLength(0);
   });
 
   it('barre la secuencia y reporta tiempo, ángulos y penetración máxima', () => {

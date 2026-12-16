@@ -64,6 +64,7 @@ interface Tri {
   cx: number; cy: number; cz: number;
   minZ: number;
   maxZ: number;
+  piece: number;
 }
 
 function intersectEdge(
@@ -163,7 +164,12 @@ export function sliceGeometriesToGcode(
       maxY = Math.max(maxY, ay, by, cy);
       maxZ = Math.max(maxZ, tMaxZ);
 
-      tris.push({ ax, ay, az, bx, by, bz, cx, cy, cz, minZ: tMinZ, maxZ: tMaxZ });
+      tris.push({
+        ax, ay, az, bx, by, bz, cx, cy, cz,
+        minZ: tMinZ,
+        maxZ: tMaxZ,
+        piece: geoIndex,
+      });
     }
   });
 
@@ -209,8 +215,12 @@ export function sliceGeometriesToGcode(
     lines.push(`;LAYER:${l}`);
     lines.push(`G0 Z${zOut.toFixed(3)} F${feedTravel}`);
 
-    let lMinX = Infinity, lMinY = Infinity, lMaxX = -Infinity, lMaxY = -Infinity;
-    let layerSegs = 0;
+    const pieces = geometries.length;
+    const pMinX = new Array<number>(pieces).fill(Infinity);
+    const pMinY = new Array<number>(pieces).fill(Infinity);
+    const pMaxX = new Array<number>(pieces).fill(-Infinity);
+    const pMaxY = new Array<number>(pieces).fill(-Infinity);
+    const pSegs = new Array<number>(pieces).fill(0);
 
     for (let i = 0; i < tris.length; i++) {
       const tri = tris[i];
@@ -223,10 +233,11 @@ export function sliceGeometriesToGcode(
       const x2 = seg[2] + offsetX;
       const y2 = seg[3] + offsetY;
 
-      lMinX = Math.min(lMinX, x1, x2);
-      lMinY = Math.min(lMinY, y1, y2);
-      lMaxX = Math.max(lMaxX, x1, x2);
-      lMaxY = Math.max(lMaxY, y1, y2);
+      const piece = tri.piece;
+      pMinX[piece] = Math.min(pMinX[piece], x1, x2);
+      pMinY[piece] = Math.min(pMinY[piece], y1, y2);
+      pMaxX[piece] = Math.max(pMaxX[piece], x1, x2);
+      pMaxY[piece] = Math.max(pMaxY[piece], y1, y2);
 
       if (Math.hypot(x1 - lastX, y1 - lastY) > 0.05) {
         lines.push(`G0 X${x1.toFixed(2)} Y${y1.toFixed(2)} F${feedTravel}`);
@@ -236,37 +247,43 @@ export function sliceGeometriesToGcode(
       lines.push(`G1 X${x2.toFixed(2)} Y${y2.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
       lastX = x2;
       lastY = y2;
-      layerSegs++;
+      pSegs[piece]++;
     }
 
-    // Sparse rectilinear infill preview inside layer bounds when infill > 0
-    if (settings.infillPct > 0 && layerSegs > 0 && lMaxX - lMinX > 2 && lMaxY - lMinY > 2) {
+    // Relleno rectilíneo aproximado por pieza (no entre piezas distintas).
+    if (settings.infillPct > 0) {
       const spacing = Math.max(1.2, (printer.nozzleMm * 100) / Math.max(5, settings.infillPct));
       const horizontal = l % 2 === 0;
       const pad = printer.nozzleMm * 1.5;
-      if (horizontal && lMaxY - lMinY > pad * 2) {
-        let dir = 1;
-        for (let y = lMinY + pad; y <= lMaxY - pad; y += spacing) {
-          const sx = dir > 0 ? lMinX + pad : lMaxX - pad;
-          const ex = dir > 0 ? lMaxX - pad : lMinX + pad;
-          lines.push(`G0 X${sx.toFixed(2)} Y${y.toFixed(2)} F${feedTravel}`);
-          e += Math.abs(ex - sx) * ePerMm * 0.7;
-          lines.push(`G1 X${ex.toFixed(2)} Y${y.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
-          lastX = ex;
-          lastY = y;
-          dir *= -1;
-        }
-      } else if (!horizontal && lMaxX - lMinX > pad * 2) {
-        let dir = 1;
-        for (let x = lMinX + pad; x <= lMaxX - pad; x += spacing) {
-          const sy = dir > 0 ? lMinY + pad : lMaxY - pad;
-          const ey = dir > 0 ? lMaxY - pad : lMinY + pad;
-          lines.push(`G0 X${x.toFixed(2)} Y${sy.toFixed(2)} F${feedTravel}`);
-          e += Math.abs(ey - sy) * ePerMm * 0.7;
-          lines.push(`G1 X${x.toFixed(2)} Y${ey.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
-          lastX = x;
-          lastY = ey;
-          dir *= -1;
+      for (let piece = 0; piece < pieces; piece++) {
+        if (pSegs[piece] === 0) continue;
+        const minPX = pMinX[piece], minPY = pMinY[piece];
+        const maxPX = pMaxX[piece], maxPY = pMaxY[piece];
+        if (maxPX - minPX <= 2 || maxPY - minPY <= 2) continue;
+        if (horizontal && maxPY - minPY > pad * 2) {
+          let dir = 1;
+          for (let y = minPY + pad; y <= maxPY - pad; y += spacing) {
+            const sx = dir > 0 ? minPX + pad : maxPX - pad;
+            const ex = dir > 0 ? maxPX - pad : minPX + pad;
+            lines.push(`G0 X${sx.toFixed(2)} Y${y.toFixed(2)} F${feedTravel}`);
+            e += Math.abs(ex - sx) * ePerMm * 0.7;
+            lines.push(`G1 X${ex.toFixed(2)} Y${y.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
+            lastX = ex;
+            lastY = y;
+            dir *= -1;
+          }
+        } else if (!horizontal && maxPX - minPX > pad * 2) {
+          let dir = 1;
+          for (let x = minPX + pad; x <= maxPX - pad; x += spacing) {
+            const sy = dir > 0 ? minPY + pad : maxPY - pad;
+            const ey = dir > 0 ? maxPY - pad : minPY + pad;
+            lines.push(`G0 X${x.toFixed(2)} Y${sy.toFixed(2)} F${feedTravel}`);
+            e += Math.abs(ey - sy) * ePerMm * 0.7;
+            lines.push(`G1 X${x.toFixed(2)} Y${ey.toFixed(2)} E${e.toFixed(4)} F${feedPrint}`);
+            lastX = x;
+            lastY = ey;
+            dir *= -1;
+          }
         }
       }
     }

@@ -457,6 +457,7 @@ export interface ElectronicsComponentSpec {
   name?: string;
   position?: Vec3;
   rotation?: Vec3;
+  jointId?: string;
   props?: Component['props'];
 }
 
@@ -517,6 +518,7 @@ export function parseElectronicsJson(text: string): ElectronicsSpec {
       name: asOptionalString(item.name) ?? preset.name,
       position: optionalVec3(item.position, `position de "${id}"`),
       rotation: optionalVec3(item.rotation, `rotation de "${id}"`),
+      jointId: asOptionalString(item.jointId),
       props,
     };
   });
@@ -577,6 +579,7 @@ export function applyElectronicsSpec(
         scale: [1, 1, 1],
       },
       visible: true,
+      ...(item.jointId ? { jointId: item.jointId } : {}),
       pins: preset.pins.map((pin) => ({ ...pin, local: [...pin.local] as Vec3 })),
       props: { ...preset.props, ...item.props },
     };
