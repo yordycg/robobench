@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yordycg/robotbench.git"
+    "url": "https://github.com/yordycg/robobench.git"
   },
   "type": "module",
   "scripts": {
