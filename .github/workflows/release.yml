@@ -82,8 +82,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           ls -lh release-assets
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" release-assets/* --title "RoboBench $TAG" --generate-notes
+            gh release create "$TAG" release-assets/* -R "$GITHUB_REPOSITORY" --title "RoboBench $TAG" --generate-notes
           fi
