@@ -4,15 +4,23 @@ import {
   type Component,
   type Joint,
   type Part,
+  type Project,
 } from './model';
+import type { CollisionSweepResult, PowerCheck } from './analysis';
 
 export type ModelPromptFormat = 'build123d' | 'cad' | 'any';
 
-export type PromptTab = 'model' | 'electronics' | 'system' | 'printer';
+export type PromptTab = 'bundle' | 'model' | 'electronics' | 'system' | 'printer';
 
 export interface ImportResult {
   ok: boolean;
   message: string;
+  expected?: {
+    parts?: number;
+    joints?: number;
+    components?: number;
+    keyframes?: number;
+  };
 }
 
 export interface ModelPromptOptions {
@@ -33,6 +41,23 @@ export interface SystemPromptOptions {
 
 export interface PrinterPromptOptions {
   query?: string;
+}
+
+export interface IterationBedIssue {
+  name: string;
+  material: string;
+  status: 'fits' | 'rotated' | 'overflow';
+  sizeMm?: [number, number, number];
+  overflowMm?: [number, number, number];
+}
+
+export interface IterationPromptOptions {
+  project?: Project;
+  change?: string;
+  powerChecks?: PowerCheck[];
+  collisions?: CollisionSweepResult | null;
+  bedIssues?: IterationBedIssue[];
+  printerName?: string;
 }
 
 const materialIds = MATERIALS.map((m) => m.id).join(', ');
@@ -103,6 +128,206 @@ ${formatBlock}
 - En "joints", "part" y "parent" pueden referirse al id, file o name de una pieza de "parts"; omite "parent" (o usa null) si el joint va al mundo.
 - No agregues componentes electrónicos aquí; eso va en el prompt de Electricidad.
 - Si algún dato no está especificado, elige cotas prudentes y anótalas en "notes".`;
+}
+
+export function buildBundlePrompt(options: ModelPromptOptions = {}): string {
+  const goal =
+    options.goal?.trim() ||
+    'una extremidad robótica articulada simple (base fija + eslabones móviles)';
+  const format = options.format ?? 'any';
+  const formatBlock =
+    format === 'build123d'
+      ? `- Usa Python con build123d: un script por pieza que modele y exporte su STL en milímetros.
+- Ejecuta mentalmente la sintaxis de build123d antes de responder y mantén el código mínimo, sin dependencias extra.`
+      : format === 'cad'
+        ? `- Da instrucciones paso a paso para modelar y exportar los STL en FreeCAD, Fusion 360 u otro CAD paramétrico (croquis, operaciones, exportación a STL en mm).`
+        : `- Puedes usar build123d (Python) o dar la guía CAD paramétrica equivalente; elige la más directa según el mecanismo.`;
+
+  const componentLines = Object.entries(COMPONENT_PRESETS)
+    .map(([kind, preset]) => {
+      const pins = preset.pins.map((pin) => `${pin.id} (${pin.label}, ${pin.role})`).join(', ');
+      return `  - ${kind} — ${preset.name}: pines ${pins}`;
+    })
+    .join('\n');
+
+  return `Actúa como ingeniero mecánico, electrónico y de robótica. Diseña ${goal} completo para RoboBench en UNA sola respuesta: archivos .stl separados + un único bundle.json.
+
+## 1) Geometría (obligatorio)
+- Unidades: milímetros (mm). Eje Z arriba.
+- Un archivo .stl por cada eslabón que se mueva de forma independiente. No fusiones piezas con movimiento distinto. Nombres cortos en minúsculas sin espacios (ej. base.stl, brazo.stl).
+- Cada malla debe ser cerrada, manifold, con volumen positivo y sin caras sueltas; no uses planos de espesor cero.
+- Exporta cada STL en la pose de reposo del ensamble (coordenadas del mundo del ensamble) con "transform" en position [0,0,0], o modela centrado en el origen e indica position/rotation/scale en bundle.assembly.
+- Materiales permitidos: ${materialIds}. (pvc, steel y aluminum NO se imprimen en FDM; la plataforma los omite al laminar.)
+- Los pivotes de los joints van en coordenadas del mundo en la pose de reposo; axis es "x", "y" o "z"; min, max y value en grados (min < max y value dentro del rango).
+${formatBlock}
+
+## 2) Electrónica (obligatorio)
+- Usa SOLO estos componentes y pines exactos:
+${componentLines}
+- Los servos se alimentan de una fuente externa power_5v (V+ y GND); nunca del pin 5V del Arduino. La señal va a un pin PWM del Arduino (d9, d10 o d11).
+- Incluye fusible (fuse) e interruptor (switch) en serie en V+ desde la fuente hacia los servos; todos los GND comparten masa con power_5v:v-.
+- Cables referencian pines como "id:pin".
+
+## 3) Sistema (obligatorio)
+- Define keyframes con time en segundos (>= 0, creciente), jointId existente y value en grados dentro de [min, max] del joint. Incluye un keyframe en time 0 por cada joint que se mueva.
+- "jointId" puede ser el id o el nombre del joint; usa el id.
+
+## Salida
+1) Lista breve de archivos .stl y la función de cada pieza.
+2) UN bloque \`\`\`json con bundle.json válido para RoboBench, con este esquema exacto:
+
+{
+  "assembly": {
+    "name": "Nombre del mecanismo",
+    "notes": "supuestos y cotas principales",
+    "parts": [
+      { "id": "base", "file": "base.stl", "name": "Base", "material": "pla", "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } },
+      { "id": "brazo", "file": "brazo.stl", "name": "Brazo", "material": "pla", "transform": { "position": [0, 0, 0], "rotation": [0, 0, 0], "scale": [1, 1, 1] } }
+    ],
+    "joints": [
+      { "id": "j_brazo", "name": "Articulación del brazo", "part": "brazo", "parent": "base", "pivot": [0, 0, 60], "axis": "y", "min": -60, "max": 90, "value": 0 }
+    ]
+  },
+  "electronics": {
+    "components": [
+      { "id": "uno", "kind": "arduino_uno", "name": "Arduino UNO", "position": [-55, 60, 40] },
+      { "id": "servo1", "kind": "servo_mg996", "name": "Servo MG996R", "position": [35, -30, 35] },
+      { "id": "power", "kind": "power_5v", "name": "Fuente 6V 3A", "position": [65, 60, 40], "props": { "voltage": 6, "currentA": 3 } },
+      { "id": "switch", "kind": "switch", "name": "Interruptor", "position": [20, 90, 40] },
+      { "id": "fuse", "kind": "fuse", "name": "Fusible 3A", "position": [45, 90, 40] }
+    ],
+    "wires": [
+      { "a": "power:v+", "b": "switch:a", "net": "v+" },
+      { "a": "switch:b", "b": "fuse:a", "net": "v+" },
+      { "a": "fuse:b", "b": "servo1:v+", "net": "v+" },
+      { "a": "servo1:gnd", "b": "power:v-", "net": "gnd" },
+      { "a": "uno:gnd", "b": "power:v-", "net": "gnd" },
+      { "a": "servo1:sig", "b": "uno:d9", "net": "servo_sig" }
+    ]
+  },
+  "system": {
+    "name": "Secuencia de ejemplo",
+    "notes": "supuestos de movimiento",
+    "keyframes": [
+      { "time": 0, "jointId": "j_brazo", "value": 0 },
+      { "time": 1, "jointId": "j_brazo", "value": 55 },
+      { "time": 2, "jointId": "j_brazo", "value": -25 },
+      { "time": 3, "jointId": "j_brazo", "value": 0 }
+    ]
+  }
+}
+
+No agregues texto fuera del bloque JSON salvo la lista breve de archivos .stl.`;
+}
+
+export function buildIterationPrompt(options: IterationPromptOptions = {}): string {
+  const project = options.project;
+  const change =
+    options.change?.trim() ||
+    'corrige los errores activos sin cambiar la estructura general del proyecto';
+
+  const partLines = project?.parts.length
+    ? project.parts
+        .map(
+          (p) =>
+            `- id "${p.id}" · ${p.name} · material ${p.material} · bbox ${p.metrics.bboxMin.map((n) => n.toFixed(0)).join(',')} → ${p.metrics.bboxMax.map((n) => n.toFixed(0)).join(',')} · transform pos ${p.transform.position.join(',')} rot ${p.transform.rotation.join(',')} scale ${p.transform.scale.join(',')}`,
+        )
+        .join('\n')
+    : '- (sin piezas cargadas)';
+
+  const jointLines = project?.joints.length
+    ? project.joints
+        .map(
+          (j) =>
+            `- id "${j.id}" · ${j.name} · pieza "${j.partId}" · padre ${j.parentId ?? 'mundo'} · pivote [${j.pivot.join(', ')}] · eje ${j.axis} · rango ${j.min}° a ${j.max}° · valor ${j.value}°`,
+        )
+        .join('\n')
+    : '- (sin joints)';
+
+  const componentLines = project?.components.length
+    ? project.components
+        .map(
+          (c) =>
+            `- id "${c.id}" · ${c.name} · kind ${c.kind} · posición [${c.transform.position.join(', ')}]`,
+        )
+        .join('\n')
+    : '- (sin componentes)';
+
+  const wireLines = project?.wires.length
+    ? project.wires.map((w) => `- ${w.a} → ${w.b} · net ${w.net}`).join('\n')
+    : '- (sin cables)';
+
+  const frameLines = project?.sequence.length
+    ? project.sequence
+        .map((k) => `- t=${k.time}s · joint "${k.jointId}" = ${k.value}°`)
+        .join('\n')
+    : '- (sin keyframes)';
+
+  const powerLines = (options.powerChecks ?? []).length
+    ? (options.powerChecks ?? [])
+        .map((c) => `- [${c.level === 'error' ? 'ERROR' : 'AVISO'}] ${c.message}`)
+        .join('\n')
+    : '- Sin errores de alimentación.';
+
+  const collisionLines = options.collisions?.events.length
+    ? options.collisions.events
+        .map((e) => {
+          const angles = Object.entries(e.jointAngles)
+            .map(([id, deg]) => `${id}=${deg.toFixed(0)}°`)
+            .join(' ');
+          return `- "${e.aName}" (${e.a}) choca con "${e.bName}" (${e.b}) desde t=${e.firstTime.toFixed(2)}s (penetración máx. ${e.maxPenetrationMm.toFixed(1)} mm; ángulos: ${angles})`;
+        })
+        .join('\n')
+    : '- Sin colisiones detectadas en el barrido de la secuencia.';
+
+  const bedLines = (options.bedIssues ?? []).length
+    ? (options.bedIssues ?? [])
+        .map((b) => {
+          const size = b.sizeMm ? ` · ${b.sizeMm.map((n) => n.toFixed(0)).join('×')} mm` : '';
+          const overflow = b.overflowMm
+            ? ` · excede ${b.overflowMm.map((n) => n.toFixed(0)).join('×')} mm`
+            : '';
+          const state =
+            b.status === 'fits' ? 'cabe' : b.status === 'rotated' ? 'requiere rotar 90°' : 'excede la cama';
+          return `- ${b.name} (${b.material})${size}: ${state}${overflow}`;
+        })
+        .join('\n')
+    : '- Sin problemas de cama detectados.';
+
+  return `Actúa como ingeniero de robótica iterando un gemelo digital en RoboBench. Quiero este cambio: ${change}
+
+## Estado actual del proyecto
+### Piezas
+${partLines}
+
+### Joints
+${jointLines}
+
+### Componentes electrónicos
+${componentLines}
+
+### Cables
+${wireLines}
+
+### Secuencia (keyframes)
+${frameLines}
+
+### Errores activos
+#### Alimentación
+${powerLines}
+
+#### Colisiones cinemáticas (${options.collisions ? `${options.collisions.events.length} evento(s)` : 'sin analizar'})
+${collisionLines}
+
+#### Validación de cama${options.printerName ? ` (${options.printerName})` : ''}
+${bedLines}
+
+## Formato de respuesta (obligatorio)
+- Si el cambio es de geometría de una pieza: devuelve SOLO ese archivo .stl corregido en mm con Z arriba.
+- Si el cambio es de parámetros (materiales, joints, electrónica o secuencia): devuelve SOLO un bloque \`\`\`json con las claves de bundle.json que cambian: { "assembly"?: {...}, "electronics"?: {...}, "system"?: {...} }.
+- Si devuelves "assembly", incluye partes y joints completos (no solo el fragmento) para poder reaplicarlos; conserva los ids existentes.
+- Si devuelves "electronics", respeta los pines exactos del Arduino (d9, d10, d11) y la fuente externa 6V con fusible, interruptor y GND común.
+- No agregues texto fuera del bloque JSON salvo una nota breve de qué cambió.`;
 }
 
 export function buildElectronicsPrompt(options: ElectronicsPromptOptions = {}): string {

@@ -27,17 +27,18 @@ Elige una opción en la [página de releases](https://github.com/yordycg/roboben
 
 1. Abre RoboBench. Si no tienes archivos propios, pulsa **Cargar ejemplo guiado**: trae 2 piezas, 1 joint, servo MG996R, Arduino, fuente externa, fusible, interruptor, cables y una secuencia de 3 s.
 2. Revisa las piezas en el panel izquierdo y el inspector derecho: material, escala, posición y masa.
-3. Pulsa **Sistema** arriba y luego **Play** en la barra inferior para ver moverse el mecanismo.
-4. Entra a **Fabricación** para ver si las piezas caben en tu impresora, laminar a G-code o exportar BOM/STL.
+3. Pulsa **Sistema** arriba y luego **Play** en la barra inferior para ver moverse el mecanismo. Ahí mismo puedes analizar **colisiones cinemáticas** y copiar/descargar el sketch **Arduino `.ino`** generado.
+4. Entra a **Fabricación** para ver si las piezas caben en tu impresora, laminar a G-code o exportar BOM/STL. Los materiales no imprimibles (PVC, acero, aluminio) se omiten por defecto; puedes laminar todas las imprimibles o solo la pieza seleccionada.
 5. Guarda tu proyecto con **Guardar** (`.roboproj`) o pulsa **?** en la cabecera para ver la ayuda completa.
 
 ### ¿Quieres crear las piezas con IA?
 
-1. Pulsa **Prompt Kit** en la cabecera.
-2. Elige una pestaña — **Modelo**, **Electricidad**, **Sistema** o **Impresoras** —, completa el campo opcional y pulsa **Copiar prompt**.
-3. Pega el prompt en ChatGPT, Claude, Gemini o tu IA preferida.
-4. Copia el bloque JSON de la respuesta y pégalo en **Pegar / Importar JSON** dentro de la misma pestaña.
-5. Para **Modelo**, importa primero los `.stl` que generó la IA y luego pega `assembly.json`; si faltan STL, el ensamblaje queda pendiente y se aplica solo al importarlos.
+1. Pulsa **Prompt Kit** en la cabecera. Con el proyecto vacío abre en **1ª Iteración (Todo en 1)**.
+2. Para empezar de cero, usa **1ª Iteración**: pide a la IA los `.stl` separados en mm (Z arriba) y un único `bundle.json` con `assembly`, `electronics` y `system`; importa los STL y el bundle, y la app los aplica en orden mostrando el progreso (piezas, joints, componentes, keyframes).
+3. Si prefieres ir por áreas, elige **Modelo**, **Electricidad**, **Sistema** o **Impresoras**, completa el campo opcional y pulsa **Copiar prompt**.
+4. Pega el prompt en ChatGPT, Claude, Gemini o tu IA preferida.
+5. Copia el bloque JSON de la respuesta y pégalo en **Pegar / Importar JSON** dentro de la misma pestaña.
+6. Para iterar sobre lo que ya tienes (arreglar un choque, un error de alimentación o una pieza que no cabe), escribe el cambio en **Iterar con la IA (contexto + errores)** y pulsa **Copiar contexto + errores**: la IA recibe el estado del proyecto y los errores activos, y devuelve solo el parche JSON o el STL corregido. En **Modelo** puedes sustituir un STL con **Reemplazar STL** sin perder el id, material, joints ni keyframes.
 
 Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-guide.md).
 
@@ -48,13 +49,16 @@ Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-
 - Un **editor de articulaciones**: joints de revolución con pieza padre, pivote en coordenadas del mundo, eje X/Y/Z, rango mín/máx y clave de ángulo.
 - Una **maqueta electrónica 3D**: componentes con pines (potencia, GND, señal, PWM), cables por red y chequeo de alimentación.
 - Un **simulador de comportamiento**: timeline con keyframes, reproducción, loop y auto-key.
+- Un **analizador de colisiones cinemáticas**: cajas orientadas en movimiento, barrido de la secuencia con tiempo y ángulos, y resaltado de piezas en conflicto.
+- Un **generador de sketch Arduino `.ino`**: servos, pines PWM, límites del joint y keyframes interpolados, listo para copiar o descargar.
 - Un **taller de fabricación**: perfiles de impresora 3D, validación de volumen de cama, laminado aproximado STL → G-code, visor de G-code por capas, BOM CSV, exportación STL y captura PNG.
 
 ## Qué no es
 
 - No es un CAD paramétrico: no edita geometría; importa STL y transforma piezas. Modela en `build123d`, FreeCAD, Fusion u otro CAD.
 - No es un ECAD: no diseña PCB ni ejecuta ERC/DRC. La electrónica es componente + pin + red.
-- No es un simulador de firmware: los keyframes simulan movimiento; no ejecutan Arduino.
+- No es un simulador de firmware: los keyframes simulan movimiento y el `.ino` es un sketch generado; no ejecuta Arduino en el navegador.
+- Las colisiones usan cajas orientadas (OBB), no física ni malla triángulo a triángulo.
 - No es un laminador de producción: el G-code es aproximado para validar el flujo; para imprimir en serio usa Cura, PrusaSlicer u OrcaSlicer.
 - No tiene backend ni cuentas: cada proyecto es un archivo `.roboproj` y el autoguardado vive en tu navegador.
 
@@ -62,14 +66,16 @@ Guía completa y solución de problemas: [`docs/prompts-guide.md`](docs/prompts-
 
 | Modo | Para qué sirve |
 |---|---|
-| **Modelo** | Importar STL (drag & drop o botón), analizar, escalar, cambiar material/color y crear joints. |
-| **Electrónica** | Agregar Arduino UNO, servos MG996R/MG90S, fuente 5–6 V, fusible, interruptor y potenciómetro; conectar cables y ver chequeos. |
-| **Sistema** | Vista integrada de mecánica + electrónica + cables, con timeline por joint, keyframes y reproducción. |
-| **Fabricación** | Perfiles de impresora, validación de cama, parámetros de impresión, G-code, BOM, STL y captura. |
+| **Modelo** | Importar STL (drag & drop o botón), analizar, escalar, cambiar material/color, crear joints y reemplazar un STL en sitio. |
+| **Electrónica** | Agregar Arduino UNO, servos MG996R/MG90S, fuente 5–6 V, fusible, interruptor y potenciómetro; conectar cables, ver chequeos y exportar `.ino`. |
+| **Sistema** | Vista integrada de mecánica + electrónica + cables, timeline por joint, keyframes, reproducción, colisiones cinemáticas y exportación `.ino`. |
+| **Fabricación** | Perfiles de impresora, validación de cama (omite PVC/acero/aluminio por defecto), parámetros de impresión, G-code, BOM, STL y captura. |
 
 Detalles que conviene conocer:
 
 - **Ejemplo guiado embebido** para probar sin tener archivos propios.
+- **Paquete real Módulo E + F** en `examples/modulo-e-f/` (5 STL + `bundle.json` con 4 joints, PVC, Arduino Pin ~11 y bus 6V) para probar el flujo completo.
+- **Prompt Kit 1ª Iteración (Todo en 1)** con `bundle.json`, checklist de progreso y prompt de iteración con contexto + errores.
 - **Deshacer / rehacer** con historial y aviso con botón **Deshacer**.
 - **Tema claro / oscuro** persistente.
 - **Autoguardado** en el navegador; sigue disponible al recargar.
@@ -128,11 +134,13 @@ npm run tauri:build
 │   └── lib/
 │       ├── WorkbenchViewport.svelte  escena Three.js: STL, joints, cables, impresora, G-code
 │       ├── model.ts            contrato de datos y librería de componentes
-│       ├── analysis.ts         métricas, joints, interpolación y chequeo de potencia
+│       ├── analysis.ts         métricas, joints, interpolación, potencia y colisiones OBB
 │       ├── project2.ts         proyecto .roboproj v2
-│       ├── contracts.ts        importadores assembly/electronics/system
-│       ├── prompts.ts          plantillas del Prompt Kit
+│       ├── contracts.ts        importadores bundle/assembly/electronics/system
+│       ├── prompts.ts          plantillas del Prompt Kit y prompt de iteración
 │       ├── PromptKitModal.svelte
+│       ├── arduino.ts          generador de sketch Arduino (.ino)
+│       ├── ArduinoPanel.svelte vista previa/copia/descarga del .ino
 │       ├── starter.ts          ejemplo guiado embebido
 │       ├── printers.ts         perfiles de impresora y parseo de printer.json
 │       ├── gcode.ts            parser y estadísticas de G-code
@@ -141,7 +149,8 @@ npm run tauri:build
 │       ├── FabricationPanel.svelte
 │       └── TimelinePanel.svelte
 ├── tests/                      Vitest
-├── scripts/                    copia del HTML único y smoke test
+├── examples/modulo-e-f/        paquete real Módulo E+F (5 STL + bundle.json)
+├── scripts/                    copia del HTML único, ejemplo Módulo E+F y smoke test
 ├── docs/                       guía del Prompt Kit, capturas
 ├── src-tauri/                  app de escritorio Tauri v2
 └── .github/workflows/          CI y releases (Windows + portable HTML)
@@ -149,7 +158,7 @@ npm run tauri:build
 
 ## Documentación
 
-- [`docs/prompts-guide.md`](docs/prompts-guide.md) — cómo usar los 4 prompts con IA y qué espera cada JSON.
+- [`docs/prompts-guide.md`](docs/prompts-guide.md) — cómo usar los 5 prompts con IA, `bundle.json`, iteración y qué espera cada JSON.
 - [`ROADMAP.md`](ROADMAP.md) — próximos pasos, incluyendo Linux nativo.
 - [`LICENSE`](LICENSE) — MIT.
 

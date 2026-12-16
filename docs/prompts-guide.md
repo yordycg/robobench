@@ -7,7 +7,7 @@ No necesitas saber Git ni programar: solo copiar, pegar y revisar.
 ## Flujo general (30 segundos)
 
 1. Abre RoboBench y pulsa **Prompt Kit** en la cabecera.
-2. Elige una pestaña: **Modelo**, **Electricidad**, **Sistema** o **Impresoras**.
+2. Para una primera versión completa, usa **1ª Iteración (Todo en 1)**: pide STL + un único `bundle.json` y lo importa en orden. Si ya tienes piezas o prefieres ir por áreas, elige **Modelo**, **Electricidad**, **Sistema** o **Impresoras**.
 3. Completa el campo opcional con tu idea (ej. “pinza de 2 dedos con un servo”).
 4. Pulsa **Copiar prompt**.
 5. Pega el texto en tu IA y espera la respuesta.
@@ -20,12 +20,31 @@ No necesitas saber Git ni programar: solo copiar, pegar y revisar.
 ## Orden recomendado
 
 ```text
-Modelo (STL + assembly.json) → Electricidad (electronics.json) → Sistema (system.json) → Impresoras (printer.json, opcional)
+1ª Iteración (STL + bundle.json)  o  Modelo (STL + assembly.json) → Electricidad (electronics.json) → Sistema (system.json) → Impresoras (printer.json, opcional)
 ```
 
-- Si partes de un mecanismo nuevo, genera primero los STL y `assembly.json`.
-- Con las piezas y joints ya cargados, genera la electrónica y el programa.
+- Si partes de un mecanismo nuevo, la vía más corta es **1ª Iteración**: genera los STL y un único `bundle.json`, importa primero los `.stl` y luego pega el bundle. La plataforma muestra un checklist (piezas, joints, componentes, keyframes) y aplica `assembly → electronics → system`.
+- Si prefieres separar áreas, genera primero los STL y `assembly.json`, luego la electrónica y el programa.
 - El perfil de impresora es independiente; puedes importarlo cuando quieras.
+- Para corregir algo de una iteración ya cargada, usa **Iterar con la IA (contexto + errores)**: incluye el estado actual, los chequeos de alimentación, las colisiones del barrido y los problemas de cama. La IA debe devolver solo el parche JSON (claves de `bundle.json`) o el STL corregido; en **Modelo** puedes reemplazar el STL con **Reemplazar STL** conservando id, material, joints y keyframes.
+
+---
+
+## Pestaña 1ª Iteración → `bundle.json`
+
+El prompt maestro pide a la IA todos los `.stl` en **mm** y **Z arriba**, más un único `bundle.json` con tres secciones:
+
+```json
+{
+  "assembly": { "name": "Mecanismo", "parts": [], "joints": [] },
+  "electronics": { "components": [], "wires": [] },
+  "system": { "name": "Secuencia", "keyframes": [] }
+}
+```
+
+- `assembly` es obligatoria y usa el mismo esquema que `assembly.json` (ver abajo).
+- `electronics` y `system` son opcionales y usan los mismos esquemas que `electronics.json` y `system.json`.
+- Si faltan STL, el `assembly` queda pendiente y se completa al importarlos; vuelve a importar el bundle para aplicar `system` cuando los joints ya existan.
 
 ---
 
@@ -159,6 +178,9 @@ Al importar `electronics.json`, RoboBench **reemplaza la electrónica actual** (
 ---
 
 ## Pestaña Sistema → `system.json`
+
+> Si el proyecto aún no tiene joints, la pestaña avisa antes de copiar el prompt y ofrece el botón **Ir a Modelo** para cargar primero las piezas y la asamblea.
+
 
 El prompt incluye el estado actual del proyecto (lista de joints con su pieza y rango, y componentes cargados) y pide:
 

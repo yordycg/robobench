@@ -3,12 +3,21 @@ import type {
   ComponentKind,
   Joint,
   Keyframe,
+  MeshMetrics,
   Part,
   PartTransform,
   Project,
   Vec3,
   Wire,
 } from './model';
+
+/**
+ * Sustituye la malla de una pieza conservando id, nombre, material,
+ * transformación, joints y keyframes asociados.
+ */
+export function replacePartMesh(part: Part, stlBase64: string, metrics: MeshMetrics): Part {
+  return { ...part, stlBase64, metrics };
+}
 
 export function newId(prefix = 'id'): string {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}`;

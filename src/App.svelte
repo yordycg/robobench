@@ -6,9 +6,11 @@
   import TimelinePanel from './lib/TimelinePanel.svelte';
   import FabricationPanel from './lib/FabricationPanel.svelte';
   import PromptKitModal from './lib/PromptKitModal.svelte';
+  import ArduinoPanel from './lib/ArduinoPanel.svelte';
   import Icon from './lib/Icon.svelte';
   import {
     BASE_PRINTERS,
+    checkBedFit,
     loadCustomPrinters,
     parsePrinterJson,
     saveCustomPrinters,
@@ -19,17 +21,20 @@
     applyElectronicsSpec,
     applySystemSpec,
     parseAssemblyJson,
+    parseBundleJson,
     parseElectronicsJson,
     parseSystemJson,
     type AssemblySpec,
   } from './lib/contracts';
   import { createStarterProject } from './lib/starter';
-  import type { ImportResult, PromptTab } from './lib/prompts';
+  import type { ImportResult, IterationBedIssue, PromptTab } from './lib/prompts';
   import { parseGcode, type ParsedGcode } from './lib/gcode';
   import {
     DEFAULT_PRINT_SETTINGS,
+    isPrintableMaterial,
     slicePartsToGcode,
     type PrintSettings,
+    type SliceScope,
   } from './lib/slicer';
   import {
     COMPONENT_PRESETS,
@@ -46,13 +51,16 @@
     type Vec3,
   } from './lib/model';
   import {
+    analyzeCollisionSweep,
     bboxSize,
+    checkCollisions,
     checkPower,
     computeMetrics,
     interpolatePose,
     massG,
     sequenceDuration,
     wouldCycle,
+    type CollisionSweepResult,
   } from './lib/analysis';
   import {
     arrayBufferToBase64,
@@ -62,6 +70,7 @@
     downloadText,
     newId,
     parseProject,
+    replacePartMesh,
     safeFileName,
     serializeProject,
   } from './lib/project2';
@@ -142,7 +151,11 @@
   let gcodeStep = $state(0);
   let gcodePlaying = $state(false);
   let gcodeSpeed = $state(20);
+  let sliceScope = $state<SliceScope>('all');
   let gcodeRaf = 0;
+  let collisionSweep = $state<CollisionSweepResult | null>(null);
+  let collisionMargin = $state(0);
+  let replaceStlInput = $state<HTMLInputElement | undefined>();
   let activePrinter = $derived(
     printers.find((p) => p.id === selectedPrinterId) ?? printers[0],
   );
@@ -190,6 +203,42 @@
             !wouldCycle(selectedJoint!.partId, p.id, project.joints),
         )
       : [],
+  );
+  let poseCollisions = $derived(
+    checkCollisions(project.parts, project.joints, pose, { marginMm: collisionMargin }),
+  );
+  let collisionPartIds = $derived(
+    [
+      ...new Set([
+        ...poseCollisions.flatMap((c) => [c.a, c.b]),
+        ...(collisionSweep?.events.flatMap((e) => [e.a, e.b]) ?? []),
+      ]),
+    ],
+  );
+  let iterationBedIssues = $derived(
+    project.parts
+      .filter((part) => isPrintableMaterial(part.material))
+      .map((part) => {
+        const raw = bboxSize(part);
+        const size: Vec3 = [
+          raw[0] * part.transform.scale[0],
+          raw[1] * part.transform.scale[1],
+          raw[2] * part.transform.scale[2],
+        ];
+        const fit = checkBedFit(size, activePrinter);
+        const status: IterationBedIssue['status'] = fit.fits
+          ? 'fits'
+          : fit.fitsRotated90
+            ? 'rotated'
+            : 'overflow';
+        return {
+          name: part.name,
+          material: part.material,
+          status,
+          sizeMm: size,
+          overflowMm: fit.overflowMm,
+        } satisfies IterationBedIssue;
+      }),
   );
 
   onMount(() => {
@@ -305,8 +354,10 @@
     if (next === 'system' && timelineCollapsed) timelineCollapsed = false;
   }
 
-  function openPromptKit(tab: PromptTab = 'model') {
-    promptKitTab = tab;
+  function openPromptKit(tab?: PromptTab) {
+    const projectEmpty =
+      project.parts.length === 0 && project.joints.length === 0 && project.components.length === 0;
+    promptKitTab = tab ?? (projectEmpty ? 'bundle' : 'model');
     showPromptKit = true;
   }
 
@@ -373,6 +424,65 @@
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : 'assembly.json inválido';
+      showStatus(message);
+      return { ok: false, message };
+    }
+  }
+
+  function importBundleJson(text: string): ImportResult {
+    try {
+      const bundle = parseBundleJson(text);
+      let nextProject = project;
+      const assemblyResult = applyAssemblySpec(nextProject, bundle.assembly);
+      nextProject = assemblyResult.project;
+      const notes: string[] = [];
+      if (!assemblyResult.complete) {
+        notes.push(
+          `${assemblyResult.missing.length} STL pendiente(s): ${assemblyResult.missing.join(', ')}`,
+        );
+      }
+      if (bundle.electronics) {
+        nextProject = applyElectronicsSpec(nextProject, bundle.electronics).project;
+      }
+      let systemApplied = 0;
+      if (bundle.system) {
+        if (nextProject.joints.length === 0) {
+          notes.push('system omitido: aún faltan joints (importa los STL y reimporta el bundle)');
+        } else {
+          const systemResult = applySystemSpec(nextProject, bundle.system);
+          nextProject = systemResult.project;
+          systemApplied = systemResult.keyframes.length;
+        }
+      }
+      recordUndo('Importar bundle.json');
+      pendingAssembly = assemblyResult.complete ? null : bundle.assembly;
+      project = nextProject;
+      pose = Object.fromEntries(project.joints.map((j) => [j.id, pose[j.id] ?? j.value]));
+      collisionSweep = null;
+      stopGcodePlay();
+      if (project.components.length) {
+        selected = { type: 'component', id: project.components[0].id };
+      } else if (project.parts.length) {
+        selected = { type: 'part', id: project.parts[0].id };
+      }
+      mode = bundle.system && systemApplied > 0 ? 'system' : bundle.electronics ? 'electronics' : 'model';
+      if (mode === 'system' && timelineCollapsed) timelineCollapsed = false;
+      if (rightCollapsed) rightCollapsed = false;
+      const summary = `Bundle importado: ${assemblyResult.matchedParts}/${assemblyResult.totalParts} piezas, ${assemblyResult.appliedJoints} joints, ${project.components.length} componentes, ${systemApplied} keyframes`;
+      showStatus(notes.length ? `${summary} · ${notes.join(' · ')}` : summary);
+      requestAnimationFrame(() => viewport?.fitView());
+      return {
+        ok: true,
+        message: `${summary}.${notes.length ? ` ${notes.join('. ')}.` : ''}`,
+        expected: {
+          parts: bundle.assembly.parts.length,
+          joints: bundle.assembly.joints.length,
+          components: bundle.electronics?.components.length ?? 0,
+          keyframes: bundle.system?.keyframes.length ?? 0,
+        },
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'bundle.json inválido';
       showStatus(message);
       return { ok: false, message };
     }
@@ -505,6 +615,62 @@
     event.preventDefault();
     dragOver = false;
     if (event.dataTransfer?.files) void importFiles(event.dataTransfer.files);
+  }
+
+  function triggerReplaceStl() {
+    replaceStlInput?.click();
+  }
+
+  async function onReplaceStlInput(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !selectedPart) return;
+    const partId = selectedPart.id;
+    const partName = selectedPart.name;
+    try {
+      const buffer = await file.arrayBuffer();
+      const loader = new STLLoader();
+      const geometry = loader.parse(buffer);
+      const metrics = computeMetrics(geometry);
+      geometry.dispose();
+      recordUndo('Reemplazar STL');
+      project.parts = project.parts.map((p) =>
+        p.id === partId ? replacePartMesh(p, arrayBufferToBase64(buffer), metrics) : p,
+      );
+      collisionSweep = null;
+      showStatus(
+        `STL reemplazado en ${partName}: ${metrics.triangles.toLocaleString('es')} triángulos`,
+        true,
+      );
+    } catch (err) {
+      showStatus(`${file.name}: ${err instanceof Error ? err.message : 'STL inválido'}`);
+    }
+  }
+
+  function runCollisionSweep() {
+    if (!project.parts.length) {
+      showStatus('Importa al menos una pieza primero');
+      return;
+    }
+    if (!project.joints.length) {
+      showStatus('Crea o importa al menos un joint para analizar colisiones');
+      return;
+    }
+    const result = analyzeCollisionSweep(project.parts, project.joints, project.sequence, {
+      marginMm: collisionMargin,
+      stepS: 0.05,
+    });
+    collisionSweep = result;
+    if (!result.events.length) {
+      showStatus(
+        `Sin colisiones en ${result.durationS.toFixed(1)} s (${result.sampleCount} muestras)`,
+      );
+    } else {
+      showStatus(
+        `${result.events.length} choque(s) detectado(s) en ${result.durationS.toFixed(1)} s`,
+      );
+    }
   }
 
   function updatePart(id: string, patch: Partial<Part>) {
@@ -974,23 +1140,53 @@
     }
   }
 
-  function sliceProjectToGcode(silent = false) {
+  function sliceProjectToGcode(silent = false, scope: SliceScope = sliceScope) {
     if (!project.parts.length) {
       if (!silent) showStatus('Importa al menos un STL primero');
       return;
     }
+    const selectedId = selected?.type === 'part' ? selected.id : null;
+    if (scope === 'selected') {
+      const part = project.parts.find((p) => p.id === selectedId);
+      if (!part) {
+        if (!silent) showStatus('Selecciona una pieza en el visor para laminar');
+        return;
+      }
+      if (!isPrintableMaterial(part.material)) {
+        if (!silent) {
+          showStatus(`${part.name} es ${materialById(part.material).name}: material no imprimible`);
+        }
+        return;
+      }
+    }
     stopGcodePlay();
-    const { parsed, gcodeText } = slicePartsToGcode(
+    const result = slicePartsToGcode(
       project.parts,
       activePrinter,
       printSettings,
+      { scope, selectedPartId: selectedId },
     );
-    gcode = parsed;
-    gcodeRawText = gcodeText;
+    if (result.partCount === 0) {
+      if (!silent) {
+        showStatus(
+          result.skippedNonPrintable.length
+            ? 'Sin piezas imprimibles: materiales no imprimibles omitidos'
+            : 'Sin piezas visibles para laminar',
+        );
+      }
+      return;
+    }
+    gcode = result.parsed;
+    gcodeRawText = result.gcodeText;
     gcodeSource = 'auto';
-    gcodeStep = parsed.segments.length;
+    gcodeStep = result.parsed.segments.length;
     if (!silent) {
-      showStatus(`STL laminado: ${parsed.stats.layerCount} capas`);
+      const partsLabel =
+        result.partCount === 1 ? result.partNames[0] : `${result.partCount} piezas`;
+      const skipped = result.skippedNonPrintable.length
+        ? ` · ${result.skippedNonPrintable.length} no imprimible(s) omitida(s)`
+        : '';
+      showStatus(`STL laminado: ${partsLabel} · ${result.parsed.stats.layerCount} capas${skipped}`);
     }
   }
 
@@ -1153,6 +1349,7 @@
       printer={activePrinter}
       {gcode}
       {gcodeStep}
+      {collisionPartIds}
       onselect={select}
       onpivot={onPivotPick}
     />
@@ -1169,7 +1366,7 @@
           <button onclick={() => stlInput.click()}>
             <Icon name="upload" size={14} /> Importar STL
           </button>
-          <button class="ghost" onclick={() => openPromptKit('model')}>
+          <button class="ghost" onclick={() => openPromptKit('bundle')}>
             Abrir Prompt Kit (crear con IA)
           </button>
         </div>
@@ -1214,7 +1411,7 @@
       <button class={dirty ? 'primary small' : 'ghost small'} onclick={openSaveModal} title="Guardar proyecto (Ctrl/Cmd+S)">
         <Icon name="save" size={13} /> <span class="lbl">Guardar{dirty ? ' •' : ''}</span>
       </button>
-      <button class="ghost small" onclick={() => openPromptKit('model')} title="Prompt Kit: generar piezas, electrónica, programa o impresoras con IA">
+      <button class="ghost small" onclick={() => openPromptKit()} title="Prompt Kit: generar piezas, electrónica, programa o impresoras con IA">
         <Icon name="grid" size={13} /> <span class="lbl">Prompt Kit</span>
       </button>
       <button class="ghost small" onclick={newProject} title="Nuevo proyecto">
@@ -1419,12 +1616,22 @@
                   <p class="note">La malla tiene bordes abiertos; el volumen y la masa son aproximados.</p>
                 {/if}
 
+                <input
+                  bind:this={replaceStlInput}
+                  type="file"
+                  accept=".stl,model/stl,application/sla"
+                  hidden
+                  onchange={onReplaceStlInput}
+                />
                 <div class="row-actions">
                   {#if jointOfPart}
                     <button class="ghost small" onclick={openSelectedJoint}><Icon name="cube" size={13} /> Editar joint</button>
                   {:else}
                     <button class="primary small" onclick={createJointForSelected}><Icon name="plus" size={13} /> Crear joint</button>
                   {/if}
+                  <button class="ghost small" onclick={triggerReplaceStl} title="Sustituir la malla STL conservando id, material, joints y keyframes">
+                    <Icon name="upload" size={13} /> Reemplazar STL
+                  </button>
                   <button class="danger small" onclick={deleteSelectedPart}><Icon name="trash" size={13} /> Eliminar</button>
                 </div>
               </div>
@@ -1566,6 +1773,49 @@
                 </div>
               {/if}
             </div>
+            <div class="section">
+              <div class="panel-head">
+                <span class="panel-title">Colisiones cinemáticas</span>
+                <span class="kind">{collisionSweep ? `${collisionSweep.events.length} evento(s)` : `${poseCollisions.length} en pose`}</span>
+              </div>
+              <div class="field-row">
+                <label>Margen (mm)
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={collisionMargin}
+                    oninput={(e) => (collisionMargin = Math.max(0, Number(e.currentTarget.value) || 0))}
+                  />
+                </label>
+              </div>
+              <button class="primary small" onclick={runCollisionSweep}>
+                <Icon name="cube" size={13} /> Analizar colisiones en secuencia
+              </button>
+              {#if poseCollisions.length}
+                <div class="subhead">Pose actual</div>
+                {#each poseCollisions as hit}
+                  <p class="check error">{hit.aName} ↔ {hit.bName} · {hit.penetrationMm.toFixed(1)} mm</p>
+                {/each}
+              {:else}
+                <p class="muted">Sin choques en la pose actual.</p>
+              {/if}
+              {#if collisionSweep}
+                <div class="subhead">Barrido 0–{collisionSweep.durationS.toFixed(1)} s</div>
+                {#if !collisionSweep.events.length}
+                  <p class="muted">Sin colisiones en {collisionSweep.sampleCount} muestras.</p>
+                {:else}
+                  {#each collisionSweep.events as ev}
+                    <p class="check error">
+                      {ev.aName} ↔ {ev.bName} · t={ev.firstTime.toFixed(2)} s · máx {ev.maxPenetrationMm.toFixed(1)} mm · {Object.entries(ev.jointAngles)
+                        .map(([id, deg]) => `${project.joints.find((j) => j.id === id)?.name ?? id}=${deg.toFixed(0)}°`)
+                        .join(' · ')}
+                    </p>
+                  {/each}
+                {/if}
+              {/if}
+            </div>
+            <ArduinoPanel {project} onStatus={showStatus} />
           {:else if mode === 'electronics'}
             {#if selectedComponent}
               <div class="section">
@@ -1625,6 +1875,7 @@
                 {/each}
               {/if}
             </div>
+            <ArduinoPanel {project} onStatus={showStatus} />
           {:else}
             <FabricationPanel
               parts={project.parts}
@@ -1639,11 +1890,16 @@
               {gcodeStep}
               {gcodePlaying}
               {gcodeSpeed}
+              {sliceScope}
               onSelectPrinter={(id) => (selectedPrinterId = id)}
               onAddPrinter={addCustomPrinter}
               onUpdatePrinter={updatePrinterProfile}
               onUpdatePrintSettings={updatePrintSettings}
-              onSliceProject={() => sliceProjectToGcode(false)}
+              onSliceScopeChange={(s) => (sliceScope = s)}
+              onSliceProject={(scope) => {
+                sliceScope = scope;
+                sliceProjectToGcode(false, scope);
+              }}
               onDownloadGcode={downloadCurrentGcode}
               onLoadGcode={loadGcodeFile}
               onClearGcode={clearGcode}
@@ -1804,6 +2060,11 @@
     bind:tab={promptKitTab}
     {project}
     onClose={() => (showPromptKit = false)}
+    powerChecks={checks}
+    collisions={collisionSweep}
+    bedIssues={iterationBedIssues}
+    printerName={activePrinter.name}
+    onImportBundle={importBundleJson}
     onImportAssembly={importAssemblyJson}
     onImportElectronics={importElectronicsJson}
     onImportSystem={importSystemJson}
